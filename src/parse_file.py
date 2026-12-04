@@ -1,0 +1,303 @@
+import json
+import os
+import re
+import zipfile
+
+from src.lib import json_repair
+
+# Optional TOML support (prefer stdlib tomllib -> tomli -> legacy toml)
+_toml_loader = None
+HAS_TOML = False
+for _mod_name in ("tomllib", "tomli", "toml"):
+    try:
+        _toml_loader = __import__(_mod_name)
+        HAS_TOML = True
+        break
+    except ImportError:
+        continue
+
+# Optional YAML support (required for Spigot/Paper plugins)
+try:
+    import yaml
+    HAS_YAML = True
+except ImportError:
+    yaml = None
+    HAS_YAML = False
+
+
+SUPPORTED_EXTENSIONS = (
+    ".jar",
+    ".zip",
+    ".litemod",
+    ".jar.disabled",
+    ".zip.disabled",
+    ".litemod.disabled",
+)
+
+_MC_COLOR_RE = re.compile(r"\u00a7[0-9a-fk-or]", re.IGNORECASE)
+_PLACEHOLDER_RE = re.compile(r"^(\$\{[^}]+\}|@[^@]+@)$")
+
+
+def is_supported_file(filename: str) -> bool:
+    return filename.lower().endswith(SUPPORTED_EXTENSIONS)
+
+
+def is_valid_metadata_value(value) -> bool:
+    if not value or not isinstance(value, str):
+        return False
+    cleaned = _MC_COLOR_RE.sub("", value).strip()
+    if not cleaned or cleaned.upper() in ("NONE", "NULL", "UNKNOWN", "N/A"):
+        return False
+    if _PLACEHOLDER_RE.match(cleaned):
+        return False
+    return True
+
+
+def read_text_with_fallback(jar_file: zipfile.ZipFile, file_path: str):
+    """Read a text entry from an archive, trying UTF-8 before legacy codepages."""
+    with jar_file.open(file_path, "r") as f:
+        raw = f.read()
+    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    print(f"Error: Unable to decode {file_path}.")
+    return None
+
+
+def load_json_from_jar(jar_file: zipfile.ZipFile, file_path: str, jar_path: str = ""):
+    content = read_text_with_fallback(jar_file, file_path)
+    if not content:
+        return None
+    try:
+        return json_repair.loads(content)
+    except Exception as e:
+        archive_name = os.path.basename(jar_path) if jar_path else ""
+        print(f'Error decoding "{file_path}" inside "{archive_name}": {e}')
+        return None
+
+
+def sanitize_toml(text: str) -> str:
+    """
+    Normalize multiline/triple-quoted TOML strings ('''...''' and \"\"\"...\"\"\") into
+    standard single-line TOML basic strings so legacy parsers (e.g. uiri/toml) do not fail
+    on inline comments after closing quotes, embedded apostrophes, or single-line triple quotes.
+    """
+    out = []
+    i = 0
+    n = len(text)
+
+    while i < n:
+        ch = text[i]
+
+        # Preserve full-line and inline comments outside strings
+        if ch == "#":
+            end = text.find("\n", i)
+            if end == -1:
+                out.append(text[i:])
+                break
+            out.append(text[i:end])
+            i = end
+            continue
+
+        # Multiline literal string: '''...'''
+        if text[i : i + 3] == "'''":
+            i += 3
+            if i < n and text[i] == "\n":
+                i += 1
+            content = []
+            while i < n:
+                if text[i : i + 3] == "'''":
+                    quote_count = 3
+                    while i + quote_count < n and text[i + quote_count] == "'":
+                        quote_count += 1
+                    extra = min(quote_count - 3, 2)
+                    if extra:
+                        content.append("'" * extra)
+                    i += 3 + extra
+                    break
+                content.append(text[i])
+                i += 1
+
+            out.append(json.dumps("".join(content), ensure_ascii=False))
+
+            ws_end = i
+            while ws_end < n and text[ws_end] in (" ", "\t"):
+                ws_end += 1
+            if ws_end < n and text[ws_end] == "#":
+                nl = text.find("\n", ws_end)
+                i = n if nl == -1 else nl
+            continue
+
+        # Multiline basic string: """..."""
+        if text[i : i + 3] == '"""':
+            i += 3
+            if i < n and text[i] == "\n":
+                i += 1
+            parts = []
+            while i < n:
+                c = text[i]
+                if c == "\\":
+                    j = i + 1
+                    while j < n and text[j] in (" ", "\t"):
+                        j += 1
+                    if j < n and text[j] == "\n":
+                        j += 1
+                        while j < n and text[j] in (" ", "\t", "\n", "\r"):
+                            j += 1
+                        i = j
+                        continue
+                    if i + 1 < n:
+                        nxt = text[i + 1]
+                        if nxt in ('"', "\\", "b", "t", "n", "f", "r"):
+                            parts.append("\\" + nxt)
+                            i += 2
+                            continue
+                        if nxt == "u" and i + 5 < n:
+                            parts.append(text[i : i + 6])
+                            i += 6
+                            continue
+                        if nxt == "U" and i + 9 < n:
+                            parts.append(text[i : i + 10])
+                            i += 10
+                            continue
+                    parts.append("\\\\")
+                    i += 1
+                    continue
+
+                if text[i : i + 3] == '"""':
+                    quote_count = 3
+                    while i + quote_count < n and text[i + quote_count] == '"':
+                        quote_count += 1
+                    extra = min(quote_count - 3, 2)
+                    if extra:
+                        parts.append('\\"' * extra)
+                    i += 3 + extra
+                    break
+
+                if c == '"':
+                    parts.append('\\"')
+                elif c == "\n":
+                    parts.append("\\n")
+                elif c == "\r":
+                    parts.append("\\r")
+                elif c == "\t":
+                    parts.append("\\t")
+                elif ord(c) < 0x20:
+                    parts.append(f"\\u{ord(c):04x}")
+                else:
+                    parts.append(c)
+                i += 1
+
+            out.append('"' + "".join(parts) + '"')
+
+            ws_end = i
+            while ws_end < n and text[ws_end] in (" ", "\t"):
+                ws_end += 1
+            if ws_end < n and text[ws_end] == "#":
+                nl = text.find("\n", ws_end)
+                i = n if nl == -1 else nl
+            continue
+
+        # Single-line basic string: "..."
+        if ch == '"':
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = text[i]
+                out.append(c)
+                i += 1
+                if c == "\\" and i < n:
+                    out.append(text[i])
+                    i += 1
+                elif c in ('"', "\n"):
+                    break
+            continue
+
+        # Single-line literal string: '...'
+        if ch == "'":
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = text[i]
+                out.append(c)
+                i += 1
+                if c in ("'", "\n"):
+                    break
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def load_toml_from_jar(jar_file: zipfile.ZipFile, file_path: str, jar_path: str = ""):
+    if not HAS_TOML:
+        return None
+    try:
+        with jar_file.open(file_path, "r") as f:
+            text = f.read().decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
+        try:
+            return _toml_loader.loads(text)
+        except Exception:
+            return _toml_loader.loads(sanitize_toml(text))
+    except Exception as e:
+        archive_name = os.path.basename(jar_path) if jar_path else ""
+        print(f'Error decoding "{file_path}" inside "{archive_name}": {e}')
+        return None
+
+
+def load_yaml_from_jar(jar_file: zipfile.ZipFile, file_path: str, jar_path: str = ""):
+    if not HAS_YAML:
+        return None
+    try:
+        with jar_file.open(file_path, "r") as f:
+            return yaml.safe_load(f)
+    except Exception as e:
+        archive_name = os.path.basename(jar_path) if jar_path else ""
+        print(f'Error decoding "{file_path}" inside "{archive_name}": {e}')
+        return None
+
+
+def read_manifest_version(jar_file: zipfile.ZipFile) -> str:
+    if "META-INF/MANIFEST.MF" not in jar_file.namelist():
+        return ""
+    spec_version = ""
+    try:
+        with jar_file.open("META-INF/MANIFEST.MF") as manifest_file:
+            for raw_line in manifest_file:
+                line = raw_line.decode("utf-8", errors="ignore").strip()
+                if line.startswith("Implementation-Version:"):
+                    val = line.split(":", 1)[1].strip()
+                    if is_valid_metadata_value(val):
+                        return val
+                elif line.startswith("Specification-Version:") and not spec_version:
+                    val = line.split(":", 1)[1].strip()
+                    if is_valid_metadata_value(val):
+                        spec_version = val
+    except Exception:
+        return ""
+    return spec_version
+
+
+def read_icon_bytes(jar_file: zipfile.ZipFile, icon_file: str):
+    if not icon_file:
+        return None
+    target = icon_file.replace("\\", "/").lstrip("./").lower()
+    try:
+        for name in jar_file.namelist():
+            if name.replace("\\", "/").lstrip("./").lower() == target:
+                with jar_file.open(name) as f:
+                    return f.read()
+    except Exception as e:
+        print(f"Error reading icon {icon_file}: {e}")
+    return None
+
+
+def find_fallback_icon(jar_file: zipfile.ZipFile) -> str:
+    for file_info in jar_file.infolist():
+        if file_info.filename.startswith("assets/") and file_info.filename.endswith("/icon.png"):
+            return file_info.filename
+    return ""
