@@ -63,6 +63,33 @@ def _normalize_authors_field(authors_value) -> str:
     return ""
 
 
+def _parse_optional_bool(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+    return None
+
+
+def _resolve_toml_bool(mod: dict, data: dict, *keys):
+    """Look up boolean keys in [[mods]] first, then top-level TOML; return None if unset."""
+    for key in keys:
+        if key in mod:
+            parsed = _parse_optional_bool(mod[key])
+            if parsed is not None:
+                return parsed
+    for key in keys:
+        if key in data:
+            parsed = _parse_optional_bool(data[key])
+            if parsed is not None:
+                return parsed
+    return None
+
+
 def _split_quilt_contributors(contributors_value):
     """Split Quilt metadata.contributors into (authors_str, contributors_str)."""
     if isinstance(contributors_value, dict):
@@ -95,7 +122,7 @@ class ModParser:
         return parse_file.is_supported_file(filename)
 
     def parse_file(self, jar_path: str):
-        """Open the archive from disk and extract all mod metadata + icon bytes."""
+        """Open the archive from disk and extract all mod metadata + image bytes."""
         try:
             with zipfile.ZipFile(jar_path, "r") as jar_file:
                 return self.get_mod_info(jar_file, jar_path, depth=0)
@@ -107,6 +134,9 @@ class ModParser:
                     "version": "",
                     "icon": "",
                     "icon_data": None,
+                    "icon_blur": None,
+                    "banner": "",
+                    "banner_data": None,
                     "parsed": "Invalid Archive",
                     "file": os.path.basename(jar_path),
                     "nested_mods": [],
@@ -186,7 +216,17 @@ class ModParser:
         for entry in mod_info_list:
             if not parse_file.is_valid_metadata_value(entry.get("version", "")):
                 entry["version"] = known_versions.get(entry["name"], "NONE")
-            entry["icon_data"] = parse_file.read_icon_bytes(jar_file, entry.get("icon", ""))
+
+            icon_name = entry.get("icon", "")
+            banner_name = entry.get("banner", "")
+            entry.setdefault("icon_blur", None)
+            entry.setdefault("banner", "")
+
+            entry["icon_data"] = parse_file.read_icon_bytes(jar_file, icon_name)
+            if banner_name and banner_name.lower() != icon_name.lower():
+                entry["banner_data"] = parse_file.read_icon_bytes(jar_file, banner_name)
+            else:
+                entry["banner_data"] = None
             entry["nested_mods"] = []
 
         # Parse declared JAR-in-JAR entries in memory (no temp files)
@@ -395,6 +435,49 @@ class ModParser:
 
         mod_info.append(entry_info)
 
+    def _resolve_toml_images(self, mod: dict, data: dict, jar_file: zipfile.ZipFile, lower_names: set):
+        """
+        Resolve list icon + blur flag and detail banner for Forge/NeoForge TOML:
+        - Legacy: logoFile / logoBlur
+        - Modern NeoForge: iconFile / iconBlur (list) and bannerFile (detail panel)
+        """
+        raw_icon = _normalize_icon_field(mod.get("iconFile", data.get("iconFile", "")))
+        raw_logo = _normalize_icon_field(mod.get("logoFile", data.get("logoFile", "")))
+        raw_banner = _normalize_icon_field(mod.get("bannerFile", data.get("bannerFile", "")))
+
+        valid_icon = raw_icon if raw_icon and raw_icon.lower() in lower_names else ""
+        valid_logo = raw_logo if raw_logo and raw_logo.lower() in lower_names else ""
+        valid_banner = raw_banner if raw_banner and raw_banner.lower() in lower_names else ""
+
+        # List icon selection & iconBlur/logoBlur
+        if valid_icon:
+            icon = valid_icon
+            icon_blur = _resolve_toml_bool(mod, data, "iconBlur", "logoBlur")
+        elif valid_logo:
+            icon = valid_logo
+            icon_blur = _resolve_toml_bool(mod, data, "logoBlur", "iconBlur")
+        else:
+            fallback_icon = parse_file.find_fallback_icon(jar_file)
+            if fallback_icon:
+                icon = fallback_icon
+                icon_blur = _resolve_toml_bool(mod, data, "iconBlur", "logoBlur")
+            elif valid_banner:
+                icon = valid_banner
+                icon_blur = _resolve_toml_bool(mod, data, "logoBlur", "iconBlur")
+            else:
+                icon = ""
+                icon_blur = None
+
+        # Detail panel banner (falls back to icon + iconBlur/logoBlur in UI if empty/invalid)
+        if valid_banner:
+            banner = valid_banner
+        elif valid_icon and valid_logo and valid_logo.lower() != valid_icon.lower():
+            banner = valid_logo
+        else:
+            banner = ""
+
+        return icon, icon_blur, banner
+
     def get_toml_mod_info(self, mod_info, jar_file, jar_path, file_data):
         data = parse_file.load_toml_from_jar(jar_file, file_data, jar_path)
         if not isinstance(data, dict):
@@ -405,9 +488,9 @@ class ModParser:
         fml_cache_holder = [None]
 
         for mod in data.get("mods", []):
-            icon = _normalize_icon_field(mod.get("logoFile", data.get("logoFile", "")))
-            if not icon or icon.lower() not in lower_names:
-                icon = parse_file.find_fallback_icon(jar_file)
+            icon, icon_blur, banner = self._resolve_toml_images(
+                mod, data, jar_file, lower_names
+            )
 
             entry_info = {
                 "parsed": file_data_name,
@@ -416,6 +499,8 @@ class ModParser:
                 "name": mod.get("displayName", ""),
                 "version": mod.get("version", ""),
                 "icon": icon,
+                "icon_blur": icon_blur,
+                "banner": banner,
                 "url": _ensure_https(mod.get("displayURL", data.get("displayURL", ""))),
                 "author": _normalize_authors_field(mod.get("authors", data.get("authors", ""))),
                 "description": mod.get("description", data.get("description", "")),

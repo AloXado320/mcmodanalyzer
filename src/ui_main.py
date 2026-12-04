@@ -505,14 +505,16 @@ class ModAnalyzer(QtWidgets.QMainWindow):
             self.file_mtimes[jar_path] = mtimes.get(jar_path, 0)
 
             for mod_info in mod_info_list:
-                icon_data = mod_info.get("icon_data")
-                icon_name = mod_info.get("icon")
-                if icon_data and icon_name:
-                    cache_key = self._make_cache_key(jar_path, icon_name, mod_info.get("parsed", ""))
-                    if cache_key not in self.image_cache:
-                        pixmap = self.bytes_to_pixmap(icon_data)
-                        if pixmap:
-                            self.image_cache[cache_key] = pixmap
+                parsed_src = mod_info.get("parsed", "")
+                for key_name, data_key in (("icon", "icon_data"), ("banner", "banner_data")):
+                    img_name = mod_info.get(key_name)
+                    img_data = mod_info.get(data_key)
+                    if img_data and img_name:
+                        cache_key = self._make_cache_key(jar_path, img_name, parsed_src)
+                        if cache_key not in self.image_cache:
+                            pixmap = self.bytes_to_pixmap(img_data)
+                            if pixmap:
+                                self.image_cache[cache_key] = pixmap
 
         self.scan_worker = None
         self.rebuild_table()
@@ -652,7 +654,13 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         return item
 
     def display_info(self, jar_path: str, mod_info: dict):
-        img = self.get_cached_image(jar_path, mod_info.get("icon"), mod_info.get("parsed"), height=32)
+        img = self.get_cached_image(
+            jar_path,
+            mod_info.get("icon"),
+            mod_info.get("parsed"),
+            height=32,
+            blur=mod_info.get("icon_blur"),
+        )
 
         row = self.table_widget.rowCount()
         self.table_widget.insertRow(row)
@@ -901,10 +909,29 @@ class ModAnalyzer(QtWidgets.QMainWindow):
             return
 
         mod_info = entries[min(selected_index, len(entries) - 1)]
-        img = self.get_cached_image(jar_path, mod_info.get("icon"), mod_info.get("parsed"), height=64)
+        parsed_src = mod_info.get("parsed")
+
+        # Prefer bannerFile for the detail panel; fall back to list icon + iconBlur/logoBlur
+        img = None
+        if mod_info.get("banner"):
+            img = self.get_cached_image(
+                jar_path,
+                mod_info.get("banner"),
+                parsed_src,
+                height=64,
+            )
+        if not img:
+            img = self.get_cached_image(
+                jar_path,
+                mod_info.get("icon"),
+                parsed_src,
+                height=64,
+                blur=mod_info.get("icon_blur"),
+            )
+
         if img:
             icon_label.setPixmap(img)
-            icon_label.setFixedSize(img.width(), 64)
+            icon_label.setFixedSize(img.width(), max(img.height(), 64))
             icon_label.show()
         else:
             icon_label.clear()
@@ -1029,7 +1056,7 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         self.stop_active_worker()
         super().closeEvent(event)
 
-    def get_cached_image(self, jar_path, icon_file, parsed_file, height):
+    def get_cached_image(self, jar_path, icon_file, parsed_file, height, blur=None):
         if not icon_file:
             return None
         cache_key = self._make_cache_key(jar_path, icon_file, parsed_file)
@@ -1042,11 +1069,16 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         if not self.config.disable_img_w_limit:
             new_width = min(new_width, height * 4)
 
-        mode = (
-            QtCore.Qt.FastTransformation
-            if original_pixmap.height() < height
-            else QtCore.Qt.SmoothTransformation
-        )
+        if blur is True:
+            mode = QtCore.Qt.SmoothTransformation
+        elif blur is False:
+            mode = QtCore.Qt.FastTransformation
+        else:
+            mode = (
+                QtCore.Qt.FastTransformation
+                if original_pixmap.height() < height
+                else QtCore.Qt.SmoothTransformation
+            )
         return original_pixmap.scaled(new_width, height, QtCore.Qt.KeepAspectRatio, mode)
 
     # ------------------------------------------------------------------
