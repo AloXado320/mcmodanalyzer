@@ -53,6 +53,17 @@ def is_valid_metadata_value(value) -> bool:
     return True
 
 
+def find_entry_case_insensitive(jar_file: zipfile.ZipFile, target_path: str):
+    """Return the exact archive member name matching target_path case-insensitively."""
+    if not target_path:
+        return None
+    target = target_path.replace("\\", "/").lstrip("./").lower()
+    for name in jar_file.namelist():
+        if name.replace("\\", "/").lstrip("./").lower() == target:
+            return name
+    return None
+
+
 def read_text_with_fallback(jar_file: zipfile.ZipFile, file_path: str):
     """Read a text entry from an archive, trying UTF-8 before legacy codepages."""
     with jar_file.open(file_path, "r") as f:
@@ -261,39 +272,66 @@ def load_yaml_from_jar(jar_file: zipfile.ZipFile, file_path: str, jar_path: str 
         return None
 
 
-def read_manifest_version(jar_file: zipfile.ZipFile) -> str:
-    if "META-INF/MANIFEST.MF" not in jar_file.namelist():
-        return ""
-    spec_version = ""
+def read_manifest_from_jar(jar_file: zipfile.ZipFile) -> dict:
+    """Parse main-section key/value attributes from META-INF/MANIFEST.MF."""
+    manifest_entry = find_entry_case_insensitive(jar_file, "META-INF/MANIFEST.MF")
+    if not manifest_entry:
+        return {}
+
     try:
-        with jar_file.open("META-INF/MANIFEST.MF") as manifest_file:
-            for raw_line in manifest_file:
-                line = raw_line.decode("utf-8", errors="ignore").strip()
-                if line.startswith("Implementation-Version:"):
-                    val = line.split(":", 1)[1].strip()
-                    if is_valid_metadata_value(val):
-                        return val
-                elif line.startswith("Specification-Version:") and not spec_version:
-                    val = line.split(":", 1)[1].strip()
-                    if is_valid_metadata_value(val):
-                        spec_version = val
+        with jar_file.open(manifest_entry, "r") as f:
+            raw = f.read()
+        text = raw.decode("utf-8-sig", errors="replace")
     except Exception:
+        return {}
+
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    attrs = {}
+    current_key = None
+
+    for line in text.split("\n"):
+        if not line.strip():
+            # Stop at the first blank line after reading the main section
+            if attrs:
+                break
+            continue
+
+        if line.startswith(" ") and current_key is not None:
+            attrs[current_key] += line[1:]
+        elif ":" in line:
+            key, value = line.split(":", 1)
+            key = key.strip()
+            if key:
+                attrs[key] = value.strip()
+                current_key = key
+
+    return attrs
+
+
+def read_manifest_version(jar_file: zipfile.ZipFile) -> str:
+    manifest = read_manifest_from_jar(jar_file)
+    if not manifest:
         return ""
-    return spec_version
+    lower_map = {k.lower(): v for k, v in manifest.items()}
+    for key in ("implementation-version", "specification-version", "tweakversion"):
+        val = lower_map.get(key, "")
+        if is_valid_metadata_value(val):
+            return val
+    return ""
 
 
 def read_icon_bytes(jar_file: zipfile.ZipFile, icon_file: str):
     if not icon_file:
         return None
-    target = icon_file.replace("\\", "/").lstrip("./").lower()
+    matched = find_entry_case_insensitive(jar_file, icon_file)
+    if not matched:
+        return None
     try:
-        for name in jar_file.namelist():
-            if name.replace("\\", "/").lstrip("./").lower() == target:
-                with jar_file.open(name) as f:
-                    return f.read()
+        with jar_file.open(matched) as f:
+            return f.read()
     except Exception as e:
         print(f"Error reading icon {icon_file}: {e}")
-    return None
+        return None
 
 
 def find_fallback_icon(jar_file: zipfile.ZipFile) -> str:

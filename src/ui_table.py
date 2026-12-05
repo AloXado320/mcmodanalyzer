@@ -163,7 +163,10 @@ class ModTableWidget(QtWidgets.QTableWidget):
         grouped = ui_utils.group_entries_by_source(all_entries)
         loader_labels = []
         for src, group_entries in grouped:
-            label = ui_utils.get_loader_display_name(src, friendly=friendly)
+            custom_loader = group_entries[0].get("loader_name", "")
+            label = ui_utils.get_loader_display_name(
+                src, friendly=friendly, custom_friendly=custom_loader
+            )
             if len(group_entries) > 1:
                 label = f"{label} ({len(group_entries)})"
             loader_labels.append(label)
@@ -208,7 +211,9 @@ class ModTableWidget(QtWidgets.QTableWidget):
                             ui_utils.strip_mc_colors(entry.get("version", "")),
                             ui_utils.strip_mc_colors(entry.get("author", "")),
                             raw_src,
-                            ui_utils.get_loader_display_name(raw_src, friendly=True),
+                            ui_utils.get_loader_display_name(
+                                raw_src, friendly=True, custom_friendly=entry.get("loader_name", "")
+                            ),
                         ]
                     )
                 matches = clean_query in " ".join(tokens).lower()

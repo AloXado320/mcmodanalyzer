@@ -112,6 +112,14 @@ def _split_quilt_contributors(contributors_value):
     return "", _normalize_authors_field(contributors_value)
 
 
+def _first_valid_attr(lower_manifest: dict, *keys) -> str:
+    for key in keys:
+        val = lower_manifest.get(key.lower(), "")
+        if parse_file.is_valid_metadata_value(val):
+            return val
+    return ""
+
+
 class ModParser:
     def __init__(self, jar_in_jar: bool = False, max_jij_depth: int = 3):
         self.jar_in_jar = jar_in_jar
@@ -190,12 +198,16 @@ class ModParser:
         if not mod_info_list and "META-INF/fml_cache_annotation.json" in names:
             self.get_fml_cache_fallback_entries(mod_info_list, jar_file, jar_path)
 
-        # Fallback 2: Risugami's ModLoader
+        # Fallback 2: META-INF/MANIFEST.MF (Implementation/Specification or TweakMetaFile/Tweak*)
+        if not mod_info_list:
+            self.get_manifest_mod_info(mod_info_list, jar_file, jar_path)
+
+        # Fallback 3: Risugami's ModLoader
         if not mod_info_list:
             rml_pattern = re.compile(r"^mod_(\w+)\.class$")
             self.get_rml_name(mod_info_list, jar_file, jar_path, rml_pattern)
 
-        # Fallback 3: Raw filename
+        # Fallback 4: Raw filename
         if not mod_info_list:
             mod_info_list.append(
                 {
@@ -336,6 +348,131 @@ class ModParser:
                     "version": version,
                     "icon": "",
                     "parsed": "fml_cache_annotation.json",
+                    "file": os.path.basename(jar_path),
+                }
+            )
+
+    # ------------------------------------------------------------------
+    # MANIFEST.MF fallback (Implementation/Specification -> TweakMetaFile -> Tweak*)
+    # ------------------------------------------------------------------
+    def _find_tweak_meta_entry(self, jar_file: zipfile.ZipFile, meta_filename: str):
+        cleaned = meta_filename.replace("\\", "/").lstrip("/")
+        if not cleaned:
+            return None
+        candidates = (
+            [cleaned]
+            if cleaned.lower().startswith("meta-inf/")
+            else [f"META-INF/{cleaned}", cleaned]
+        )
+        for candidate in candidates:
+            matched = parse_file.find_entry_case_insensitive(jar_file, candidate)
+            if matched:
+                return matched
+        return None
+
+    def get_manifest_mod_info(self, mod_info, jar_file: zipfile.ZipFile, jar_path: str):
+        manifest = parse_file.read_manifest_from_jar(jar_file)
+        if not manifest:
+            return
+
+        lower_manifest = {k.lower(): v for k, v in manifest.items()}
+        has_fml_core_plugin = any(k.startswith("fmlcoreplugin") for k in lower_manifest)
+        loader_name = "Forge (Manifest)" if has_fml_core_plugin else "Manifest"
+
+        impl_title = _first_valid_attr(lower_manifest, "implementation-title", "specification-title")
+        impl_version = _first_valid_attr(lower_manifest, "implementation-version", "specification-version")
+        impl_vendor = _first_valid_attr(lower_manifest, "implementation-vendor", "specification-vendor")
+
+        tweak_name = _first_valid_attr(lower_manifest, "tweakname")
+        tweak_version = _first_valid_attr(lower_manifest, "tweakversion")
+        tweak_author = _first_valid_attr(lower_manifest, "tweakauthor")
+        tweak_meta_file = lower_manifest.get("tweakmetafile", "").strip()
+
+        # 1. Standard Implementation / Specification metadata
+        if impl_title:
+            mod_info.append(
+                {
+                    "name": impl_title,
+                    "version": impl_version or tweak_version,
+                    "author": impl_vendor or tweak_author,
+                    "icon": "",
+                    "parsed": "MANIFEST.MF",
+                    "loader_name": loader_name,
+                    "file": os.path.basename(jar_path),
+                }
+            )
+            return
+
+        # 2. Special TweakMetaFile JSON (e.g. META-INF/betterfps.json)
+        if tweak_meta_file:
+            meta_entry = self._find_tweak_meta_entry(jar_file, tweak_meta_file)
+            if meta_entry:
+                data = parse_file.load_json_from_jar(jar_file, meta_entry, jar_path)
+                if isinstance(data, dict):
+                    contact = data.get("contact", {}) if isinstance(data.get("contact"), dict) else {}
+                    raw_url = data.get("url") or contact.get("homepage") or ""
+                    fixed_url = _ensure_https(_fix_curseforge_url(str(raw_url))) if raw_url else ""
+                    raw_issues = data.get("issues") or contact.get("issues") or ""
+                    issues_url = _ensure_https(str(raw_issues)) if raw_issues else _infer_issues_url(fixed_url)
+
+                    name = data.get("name") or data.get("id") or ""
+                    if not parse_file.is_valid_metadata_value(name):
+                        name = tweak_name or os.path.basename(jar_path)
+
+                    version = data.get("version") or ""
+                    if not parse_file.is_valid_metadata_value(version):
+                        version = tweak_version or impl_version
+
+                    raw_authors = data.get("authors") or data.get("authorList") or data.get("author") or ""
+                    author = _normalize_authors_field(raw_authors)
+                    if not parse_file.is_valid_metadata_value(author):
+                        author = tweak_author or impl_vendor
+
+                    mod_info.append(
+                        {
+                            "modid": str(data.get("id", "") or ""),
+                            "name": name,
+                            "version": version,
+                            "author": author,
+                            "description": str(data.get("description", "") or ""),
+                            "credits": str(data.get("credits", "") or ""),
+                            "contributors": _normalize_authors_field(data.get("contributors", [])),
+                            "license": _normalize_license_field(data.get("license", "")),
+                            "url": fixed_url,
+                            "issues": issues_url,
+                            "icon": _normalize_icon_field(data.get("icon") or data.get("logoFile") or ""),
+                            "parsed": os.path.basename(meta_entry),
+                            "loader_name": loader_name,
+                            "file": os.path.basename(jar_path),
+                        }
+                    )
+                    return
+
+        # 3. Direct TweakName / TweakVersion / TweakAuthor fallback
+        if tweak_name or tweak_version or tweak_author:
+            mod_info.append(
+                {
+                    "name": tweak_name or os.path.basename(jar_path),
+                    "version": tweak_version or impl_version,
+                    "author": tweak_author or impl_vendor,
+                    "icon": "",
+                    "parsed": "MANIFEST.MF",
+                    "loader_name": loader_name,
+                    "file": os.path.basename(jar_path),
+                }
+            )
+            return
+
+        # 4. Partial Implementation / Specification fallback (version or vendor without title)
+        if impl_version or impl_vendor:
+            mod_info.append(
+                {
+                    "name": os.path.basename(jar_path),
+                    "version": impl_version,
+                    "author": impl_vendor,
+                    "icon": "",
+                    "parsed": "MANIFEST.MF",
+                    "loader_name": loader_name,
                     "file": os.path.basename(jar_path),
                 }
             )

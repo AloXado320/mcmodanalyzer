@@ -43,8 +43,14 @@ LOADER_DISPLAY_NAMES = {
 }
 
 
-def get_loader_display_name(parsed_source: str, friendly: bool = True) -> str:
-    if not friendly or not parsed_source:
+def get_loader_display_name(
+    parsed_source: str, friendly: bool = True, custom_friendly: str = ""
+) -> str:
+    if not friendly:
+        return parsed_source
+    if custom_friendly:
+        return custom_friendly
+    if not parsed_source:
         return parsed_source
     if parsed_source in LOADER_DISPLAY_NAMES:
         return LOADER_DISPLAY_NAMES[parsed_source]

@@ -182,7 +182,9 @@ class ModDetailPanel(QtWidgets.QFrame):
         for mod in nested_mods:
             name = ui_utils.format_display_html(mod.get("name", "Unknown"), enable_colors=enable_colors)
             version = ui_utils.format_display_html(mod.get("version", ""), enable_colors=enable_colors)
-            loader = ui_utils.get_loader_display_name(mod.get("parsed", ""), friendly=friendly)
+            loader = ui_utils.get_loader_display_name(
+                mod.get("parsed", ""), friendly=friendly, custom_friendly=mod.get("loader_name", "")
+            )
             path = mod.get("jar_path_in_parent", mod.get("file", ""))
             rows.append(
                 f"<li><b>{name}</b> <code>{version}</code> "
@@ -259,7 +261,10 @@ class ModDetailPanel(QtWidgets.QFrame):
 
         tabs_payload = []
         for src, group_entries in grouped:
-            title = ui_utils.get_loader_display_name(src, friendly=friendly)
+            custom_loader = group_entries[0].get("loader_name", "")
+            title = ui_utils.get_loader_display_name(
+                src, friendly=friendly, custom_friendly=custom_loader
+            )
             if len(group_entries) > 1:
                 title = f"{title} ({len(group_entries)})"
             tabs_payload.append((title, group_entries, None))
