@@ -3,64 +3,9 @@ import os
 import re
 import zipfile
 
-from src import parse_file
+from src import parse_file, parse_manifest
 
 QUILT_AUTHOR_ROLES = {"author", "owner", "creator", "developer", "lead"}
-
-
-def _fix_curseforge_url(url: str) -> str:
-    prefixes = (
-        "http://minecraft.curseforge.com/projects/",
-        "https://minecraft.curseforge.com/projects/",
-    )
-    if url.startswith(prefixes):
-        project_name = url.rstrip("/").split("/")[-1]
-        return f"https://www.curseforge.com/minecraft/mc-mods/{project_name}"
-    return url
-
-
-def _ensure_https(url: str) -> str:
-    if url and not url.startswith(("http://", "https://")):
-        return f"https://{url}"
-    return url
-
-
-def _infer_issues_url(url: str) -> str:
-    if url and url.startswith("https://github.com/"):
-        return f"{url.rstrip('/')}/issues"
-    return ""
-
-
-def _normalize_icon_field(icon_value) -> str:
-    if isinstance(icon_value, str):
-        return icon_value.replace("\\", "/").lstrip("/")
-    if isinstance(icon_value, dict) and icon_value:
-        try:
-            best_key = max(icon_value.keys(), key=lambda k: int(k))
-            return str(icon_value[best_key]).replace("\\", "/").lstrip("/")
-        except (ValueError, TypeError):
-            return str(next(iter(icon_value.values()))).replace("\\", "/").lstrip("/")
-    return ""
-
-
-def _normalize_license_field(license_value) -> str:
-    if isinstance(license_value, list):
-        return ", ".join(str(item) for item in license_value if item)
-    return str(license_value) if license_value else ""
-
-
-def _normalize_authors_field(authors_value) -> str:
-    if isinstance(authors_value, str):
-        return authors_value
-    if isinstance(authors_value, list):
-        names = []
-        for author in authors_value:
-            if isinstance(author, dict) and "name" in author:
-                names.append(str(author["name"]))
-            elif author:
-                names.append(str(author))
-        return ", ".join(names)
-    return ""
 
 
 def _parse_optional_bool(value):
@@ -109,15 +54,7 @@ def _split_quilt_contributors(contributors_value):
                 contributors.append(f"{person}{role_suffix}")
         return ", ".join(authors), ", ".join(contributors)
 
-    return "", _normalize_authors_field(contributors_value)
-
-
-def _first_valid_attr(lower_manifest: dict, *keys) -> str:
-    for key in keys:
-        val = lower_manifest.get(key.lower(), "")
-        if parse_file.is_valid_metadata_value(val):
-            return val
-    return ""
+    return "", parse_file.normalize_authors_field(contributors_value)
 
 
 class ModParser:
@@ -200,7 +137,9 @@ class ModParser:
 
         # Fallback 2: META-INF/MANIFEST.MF (Implementation/Specification or TweakMetaFile/Tweak*)
         if not mod_info_list:
-            self.get_manifest_mod_info(mod_info_list, jar_file, jar_path)
+            manifest_entry = parse_manifest.get_manifest_mod_info(jar_file, jar_path)
+            if manifest_entry:
+                mod_info_list.append(manifest_entry)
 
         # Fallback 3: Risugami's ModLoader
         if not mod_info_list:
@@ -317,7 +256,7 @@ class ModParser:
             if match and parse_file.is_valid_metadata_value(match.get("version", "")):
                 entry["version"] = match["version"]
             else:
-                manifest_ver = parse_file.read_manifest_version(jar_file)
+                manifest_ver = parse_manifest.read_manifest_version(jar_file)
                 entry["version"] = manifest_ver if manifest_ver else ""
 
     def get_fml_cache_fallback_entries(self, mod_info, jar_file, jar_path):
@@ -338,7 +277,7 @@ class ModParser:
             version = item.get("version", "")
             if not parse_file.is_valid_metadata_value(version):
                 if manifest_ver is None:
-                    manifest_ver = parse_file.read_manifest_version(jar_file)
+                    manifest_ver = parse_manifest.read_manifest_version(jar_file)
                 version = manifest_ver
 
             mod_info.append(
@@ -348,131 +287,6 @@ class ModParser:
                     "version": version,
                     "icon": "",
                     "parsed": "fml_cache_annotation.json",
-                    "file": os.path.basename(jar_path),
-                }
-            )
-
-    # ------------------------------------------------------------------
-    # MANIFEST.MF fallback (Implementation/Specification -> TweakMetaFile -> Tweak*)
-    # ------------------------------------------------------------------
-    def _find_tweak_meta_entry(self, jar_file: zipfile.ZipFile, meta_filename: str):
-        cleaned = meta_filename.replace("\\", "/").lstrip("/")
-        if not cleaned:
-            return None
-        candidates = (
-            [cleaned]
-            if cleaned.lower().startswith("meta-inf/")
-            else [f"META-INF/{cleaned}", cleaned]
-        )
-        for candidate in candidates:
-            matched = parse_file.find_entry_case_insensitive(jar_file, candidate)
-            if matched:
-                return matched
-        return None
-
-    def get_manifest_mod_info(self, mod_info, jar_file: zipfile.ZipFile, jar_path: str):
-        manifest = parse_file.read_manifest_from_jar(jar_file)
-        if not manifest:
-            return
-
-        lower_manifest = {k.lower(): v for k, v in manifest.items()}
-        has_fml_core_plugin = any(k.startswith("fmlcoreplugin") for k in lower_manifest)
-        loader_name = "Forge (Manifest)" if has_fml_core_plugin else "Manifest"
-
-        impl_title = _first_valid_attr(lower_manifest, "implementation-title", "specification-title")
-        impl_version = _first_valid_attr(lower_manifest, "implementation-version", "specification-version")
-        impl_vendor = _first_valid_attr(lower_manifest, "implementation-vendor", "specification-vendor")
-
-        tweak_name = _first_valid_attr(lower_manifest, "tweakname")
-        tweak_version = _first_valid_attr(lower_manifest, "tweakversion")
-        tweak_author = _first_valid_attr(lower_manifest, "tweakauthor")
-        tweak_meta_file = lower_manifest.get("tweakmetafile", "").strip()
-
-        # 1. Standard Implementation / Specification metadata
-        if impl_title:
-            mod_info.append(
-                {
-                    "name": impl_title,
-                    "version": impl_version or tweak_version,
-                    "author": impl_vendor or tweak_author,
-                    "icon": "",
-                    "parsed": "MANIFEST.MF",
-                    "loader_name": loader_name,
-                    "file": os.path.basename(jar_path),
-                }
-            )
-            return
-
-        # 2. Special TweakMetaFile JSON (e.g. META-INF/betterfps.json)
-        if tweak_meta_file:
-            meta_entry = self._find_tweak_meta_entry(jar_file, tweak_meta_file)
-            if meta_entry:
-                data = parse_file.load_json_from_jar(jar_file, meta_entry, jar_path)
-                if isinstance(data, dict):
-                    contact = data.get("contact", {}) if isinstance(data.get("contact"), dict) else {}
-                    raw_url = data.get("url") or contact.get("homepage") or ""
-                    fixed_url = _ensure_https(_fix_curseforge_url(str(raw_url))) if raw_url else ""
-                    raw_issues = data.get("issues") or contact.get("issues") or ""
-                    issues_url = _ensure_https(str(raw_issues)) if raw_issues else _infer_issues_url(fixed_url)
-
-                    name = data.get("name") or data.get("id") or ""
-                    if not parse_file.is_valid_metadata_value(name):
-                        name = tweak_name or os.path.basename(jar_path)
-
-                    version = data.get("version") or ""
-                    if not parse_file.is_valid_metadata_value(version):
-                        version = tweak_version or impl_version
-
-                    raw_authors = data.get("authors") or data.get("authorList") or data.get("author") or ""
-                    author = _normalize_authors_field(raw_authors)
-                    if not parse_file.is_valid_metadata_value(author):
-                        author = tweak_author or impl_vendor
-
-                    mod_info.append(
-                        {
-                            "modid": str(data.get("id", "") or ""),
-                            "name": name,
-                            "version": version,
-                            "author": author,
-                            "description": str(data.get("description", "") or ""),
-                            "credits": str(data.get("credits", "") or ""),
-                            "contributors": _normalize_authors_field(data.get("contributors", [])),
-                            "license": _normalize_license_field(data.get("license", "")),
-                            "url": fixed_url,
-                            "issues": issues_url,
-                            "icon": _normalize_icon_field(data.get("icon") or data.get("logoFile") or ""),
-                            "parsed": os.path.basename(meta_entry),
-                            "loader_name": loader_name,
-                            "file": os.path.basename(jar_path),
-                        }
-                    )
-                    return
-
-        # 3. Direct TweakName / TweakVersion / TweakAuthor fallback
-        if tweak_name or tweak_version or tweak_author:
-            mod_info.append(
-                {
-                    "name": tweak_name or os.path.basename(jar_path),
-                    "version": tweak_version or impl_version,
-                    "author": tweak_author or impl_vendor,
-                    "icon": "",
-                    "parsed": "MANIFEST.MF",
-                    "loader_name": loader_name,
-                    "file": os.path.basename(jar_path),
-                }
-            )
-            return
-
-        # 4. Partial Implementation / Specification fallback (version or vendor without title)
-        if impl_version or impl_vendor:
-            mod_info.append(
-                {
-                    "name": os.path.basename(jar_path),
-                    "version": impl_version,
-                    "author": impl_vendor,
-                    "icon": "",
-                    "parsed": "MANIFEST.MF",
-                    "loader_name": loader_name,
                     "file": os.path.basename(jar_path),
                 }
             )
@@ -533,11 +347,11 @@ class ModParser:
 
             entry_info["name"] = metadata.get("name", quilt_loader.get("id", ""))
             entry_info["version"] = quilt_loader.get("version", "")
-            entry_info["icon"] = _normalize_icon_field(metadata.get("icon", ""))
+            entry_info["icon"] = parse_file.normalize_icon_field(metadata.get("icon", ""))
             entry_info["description"] = metadata.get("description", "")
-            entry_info["license"] = _normalize_license_field(metadata.get("license", ""))
-            entry_info["url"] = _ensure_https(contact.get("homepage", ""))
-            entry_info["issues"] = _ensure_https(contact.get("issues", ""))
+            entry_info["license"] = parse_file.normalize_license_field(metadata.get("license", ""))
+            entry_info["url"] = parse_file.ensure_https(contact.get("homepage", ""))
+            entry_info["issues"] = parse_file.ensure_https(contact.get("issues", ""))
 
             authors_str, contribs_str = _split_quilt_contributors(metadata.get("contributors", {}))
             entry_info["author"] = authors_str
@@ -552,15 +366,15 @@ class ModParser:
             entry_info["name"] = data.get("name", data.get("id", ""))
             entry_info["version"] = data.get("version", "")
             icon_key = "icon_file" if file_data == "riftmod.json" else "icon"
-            entry_info["icon"] = _normalize_icon_field(data.get(icon_key, ""))
-            entry_info["url"] = _ensure_https(contact.get("homepage", data.get("url", "")))
-            entry_info["issues"] = _ensure_https(contact.get("issues", ""))
+            entry_info["icon"] = parse_file.normalize_icon_field(data.get(icon_key, ""))
+            entry_info["url"] = parse_file.ensure_https(contact.get("homepage", data.get("url", "")))
+            entry_info["issues"] = parse_file.ensure_https(contact.get("issues", ""))
             entry_info["description"] = data.get("description", "")
-            entry_info["license"] = _normalize_license_field(data.get("license", ""))
-            entry_info["author"] = _normalize_authors_field(
+            entry_info["license"] = parse_file.normalize_license_field(data.get("license", ""))
+            entry_info["author"] = parse_file.normalize_authors_field(
                 data.get("authors", data.get("author", []))
             )
-            entry_info["contributors"] = _normalize_authors_field(data.get("contributors", []))
+            entry_info["contributors"] = parse_file.normalize_authors_field(data.get("contributors", []))
 
             # Fabric declares embedded JARs in "jars": [{"file": "META-INF/jars/..."}]
             if self.jar_in_jar:
@@ -578,9 +392,9 @@ class ModParser:
         - Legacy: logoFile / logoBlur
         - Modern NeoForge: iconFile / iconBlur (list) and bannerFile (detail panel)
         """
-        raw_icon = _normalize_icon_field(mod.get("iconFile", data.get("iconFile", "")))
-        raw_logo = _normalize_icon_field(mod.get("logoFile", data.get("logoFile", "")))
-        raw_banner = _normalize_icon_field(mod.get("bannerFile", data.get("bannerFile", "")))
+        raw_icon = parse_file.normalize_icon_field(mod.get("iconFile", data.get("iconFile", "")))
+        raw_logo = parse_file.normalize_icon_field(mod.get("logoFile", data.get("logoFile", "")))
+        raw_banner = parse_file.normalize_icon_field(mod.get("bannerFile", data.get("bannerFile", "")))
 
         valid_icon = raw_icon if raw_icon and raw_icon.lower() in lower_names else ""
         valid_logo = raw_logo if raw_logo and raw_logo.lower() in lower_names else ""
@@ -638,12 +452,12 @@ class ModParser:
                 "icon": icon,
                 "icon_blur": icon_blur,
                 "banner": banner,
-                "url": _ensure_https(mod.get("displayURL", data.get("displayURL", ""))),
-                "author": _normalize_authors_field(mod.get("authors", data.get("authors", ""))),
+                "url": parse_file.ensure_https(mod.get("displayURL", data.get("displayURL", ""))),
+                "author": parse_file.normalize_authors_field(mod.get("authors", data.get("authors", ""))),
                 "description": mod.get("description", data.get("description", "")),
                 "credits": mod.get("credits", data.get("credits", "")),
-                "license": _normalize_license_field(data.get("license", "")),
-                "issues": _ensure_https(data.get("issueTrackerURL", "")),
+                "license": parse_file.normalize_license_field(data.get("license", "")),
+                "issues": parse_file.ensure_https(data.get("issueTrackerURL", "")),
             }
             self._apply_forge_fallbacks(entry_info, jar_file, fml_cache_holder, jar_path)
             mod_info.append(entry_info)
@@ -667,7 +481,7 @@ class ModParser:
                 continue
 
             raw_url = mod_entry.get("url", "")
-            fixed_url = _ensure_https(_fix_curseforge_url(raw_url))
+            fixed_url = parse_file.ensure_https(parse_file.fix_curseforge_url(raw_url))
             raw_authors = mod_entry.get("authorList") or mod_entry.get("authors") or []
 
             entry_info = {
@@ -676,12 +490,12 @@ class ModParser:
                 "modid": mod_entry.get("modid", ""),
                 "name": mod_entry.get("name", ""),
                 "version": mod_entry.get("version", ""),
-                "icon": _normalize_icon_field(mod_entry.get("logoFile", "")),
+                "icon": parse_file.normalize_icon_field(mod_entry.get("logoFile", "")),
                 "url": fixed_url,
-                "author": _normalize_authors_field(raw_authors),
+                "author": parse_file.normalize_authors_field(raw_authors),
                 "description": mod_entry.get("description", ""),
                 "credits": mod_entry.get("credits", ""),
-                "issues": _infer_issues_url(fixed_url),
+                "issues": parse_file.infer_issues_url(fixed_url),
             }
             self._apply_forge_fallbacks(entry_info, jar_file, fml_cache_holder, jar_path)
             mod_info.append(entry_info)
@@ -691,8 +505,8 @@ class ModParser:
         if not isinstance(data, dict):
             return
 
-        author_str = _normalize_authors_field(data.get("authors") or data.get("author") or "")
-        url = _ensure_https(str(data.get("website", "") or ""))
+        author_str = parse_file.normalize_authors_field(data.get("authors") or data.get("author") or "")
+        url = parse_file.ensure_https(str(data.get("website", "") or ""))
         mod_info.append(
             {
                 "name": str(data.get("name", os.path.basename(jar_path))),
@@ -703,7 +517,7 @@ class ModParser:
                 "author": author_str,
                 "description": str(data.get("description", "") or ""),
                 "url": url,
-                "issues": _infer_issues_url(url),
+                "issues": parse_file.infer_issues_url(url),
             }
         )
 

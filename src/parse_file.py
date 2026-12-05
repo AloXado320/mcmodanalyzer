@@ -53,6 +53,67 @@ def is_valid_metadata_value(value) -> bool:
     return True
 
 
+# ------------------------------------------------------------------
+# Shared metadata field helpers
+# ------------------------------------------------------------------
+def fix_curseforge_url(url: str) -> str:
+    prefixes = (
+        "http://minecraft.curseforge.com/projects/",
+        "https://minecraft.curseforge.com/projects/",
+    )
+    if url.startswith(prefixes):
+        project_name = url.rstrip("/").split("/")[-1]
+        return f"https://www.curseforge.com/minecraft/mc-mods/{project_name}"
+    return url
+
+
+def ensure_https(url: str) -> str:
+    if url and not url.startswith(("http://", "https://")):
+        return f"https://{url}"
+    return url
+
+
+def infer_issues_url(url: str) -> str:
+    if url and url.startswith("https://github.com/"):
+        return f"{url.rstrip('/')}/issues"
+    return ""
+
+
+def normalize_icon_field(icon_value) -> str:
+    if isinstance(icon_value, str):
+        return icon_value.replace("\\", "/").lstrip("/")
+    if isinstance(icon_value, dict) and icon_value:
+        try:
+            best_key = max(icon_value.keys(), key=lambda k: int(k))
+            return str(icon_value[best_key]).replace("\\", "/").lstrip("/")
+        except (ValueError, TypeError):
+            return str(next(iter(icon_value.values()))).replace("\\", "/").lstrip("/")
+    return ""
+
+
+def normalize_license_field(license_value) -> str:
+    if isinstance(license_value, list):
+        return ", ".join(str(item) for item in license_value if item)
+    return str(license_value) if license_value else ""
+
+
+def normalize_authors_field(authors_value) -> str:
+    if isinstance(authors_value, str):
+        return authors_value
+    if isinstance(authors_value, list):
+        names = []
+        for author in authors_value:
+            if isinstance(author, dict) and "name" in author:
+                names.append(str(author["name"]))
+            elif author:
+                names.append(str(author))
+        return ", ".join(names)
+    return ""
+
+
+# ------------------------------------------------------------------
+# Archive & format readers (JSON, TOML, YAML, icons)
+# ------------------------------------------------------------------
 def find_entry_case_insensitive(jar_file: zipfile.ZipFile, target_path: str):
     """Return the exact archive member name matching target_path case-insensitively."""
     if not target_path:
@@ -270,54 +331,6 @@ def load_yaml_from_jar(jar_file: zipfile.ZipFile, file_path: str, jar_path: str 
         archive_name = os.path.basename(jar_path) if jar_path else ""
         print(f'Error decoding "{file_path}" inside "{archive_name}": {e}')
         return None
-
-
-def read_manifest_from_jar(jar_file: zipfile.ZipFile) -> dict:
-    """Parse main-section key/value attributes from META-INF/MANIFEST.MF."""
-    manifest_entry = find_entry_case_insensitive(jar_file, "META-INF/MANIFEST.MF")
-    if not manifest_entry:
-        return {}
-
-    try:
-        with jar_file.open(manifest_entry, "r") as f:
-            raw = f.read()
-        text = raw.decode("utf-8-sig", errors="replace")
-    except Exception:
-        return {}
-
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    attrs = {}
-    current_key = None
-
-    for line in text.split("\n"):
-        if not line.strip():
-            # Stop at the first blank line after reading the main section
-            if attrs:
-                break
-            continue
-
-        if line.startswith(" ") and current_key is not None:
-            attrs[current_key] += line[1:]
-        elif ":" in line:
-            key, value = line.split(":", 1)
-            key = key.strip()
-            if key:
-                attrs[key] = value.strip()
-                current_key = key
-
-    return attrs
-
-
-def read_manifest_version(jar_file: zipfile.ZipFile) -> str:
-    manifest = read_manifest_from_jar(jar_file)
-    if not manifest:
-        return ""
-    lower_map = {k.lower(): v for k, v in manifest.items()}
-    for key in ("implementation-version", "specification-version", "tweakversion"):
-        val = lower_map.get(key, "")
-        if is_valid_metadata_value(val):
-            return val
-    return ""
 
 
 def read_icon_bytes(jar_file: zipfile.ZipFile, icon_file: str):
