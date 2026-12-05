@@ -347,8 +347,47 @@ def read_icon_bytes(jar_file: zipfile.ZipFile, icon_file: str):
         return None
 
 
+GENERIC_ICON_FILENAMES = ("icon.png", "logo.png")
+
+
 def find_fallback_icon(jar_file: zipfile.ZipFile) -> str:
+    """
+    Generically search for icon.png or logo.png inside the archive,
+    preferring root -> assets/<mod>/ -> deeper assets/ -> other folders,
+    and preferring icon.png over logo.png at the same level.
+    """
+    candidates = []
+
     for file_info in jar_file.infolist():
-        if file_info.filename.startswith("assets/") and file_info.filename.endswith("/icon.png"):
-            return file_info.filename
-    return ""
+        raw_name = file_info.filename
+        if raw_name.endswith("/"):
+            continue
+
+        clean = raw_name.replace("\\", "/").lstrip("./")
+        lower_clean = clean.lower()
+        if lower_clean.startswith("meta-inf/jars/"):
+            continue
+
+        base = os.path.basename(lower_clean)
+        if base not in GENERIC_ICON_FILENAMES:
+            continue
+
+        parts = lower_clean.split("/")
+        if len(parts) == 1:
+            location_rank = 0  # Root (icon.png / logo.png)
+        elif parts[0] == "assets" and len(parts) == 3:
+            location_rank = 1  # assets/<modid>/icon.png
+        elif parts[0] == "assets":
+            location_rank = 2  # Deeper inside assets/
+        else:
+            location_rank = 3  # Anywhere else
+
+        name_rank = 0 if base == "icon.png" else 1
+        candidates.append((location_rank, name_rank, len(parts), lower_clean, raw_name))
+
+    if not candidates:
+        return ""
+
+    candidates.sort()
+    return candidates[0][4]
+

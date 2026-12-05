@@ -7,6 +7,16 @@ from src import parse_file, parse_manifest
 
 QUILT_AUTHOR_ROLES = {"author", "owner", "creator", "developer", "lead"}
 
+FML_MOD_ANNOTATIONS = {
+    "Lnet/minecraftforge/fml/common/Mod;",
+    "Lcpw/mods/fml/common/Mod;",
+}
+
+FML_PLUGIN_NAME_ANNOTATIONS = {
+    "Lnet/minecraftforge/fml/relauncher/IFMLLoadingPlugin$Name;",
+    "Lcpw/mods/fml/relauncher/IFMLLoadingPlugin$Name;",
+}
+
 
 def _parse_optional_bool(value):
     if isinstance(value, bool):
@@ -57,6 +67,26 @@ def _split_quilt_contributors(contributors_value):
     return "", parse_file.normalize_authors_field(contributors_value)
 
 
+def _extract_single_annotation_value(annotation: dict) -> str:
+    """Extract string value from FML annotation entries like {'value': {'value': '...'}}."""
+    raw_val = annotation.get("value")
+    if isinstance(raw_val, dict):
+        val = raw_val.get("value", "")
+        if isinstance(val, str):
+            return val
+    elif isinstance(raw_val, str):
+        return raw_val
+
+    raw_values = annotation.get("values")
+    if isinstance(raw_values, dict):
+        nested = raw_values.get("value")
+        if isinstance(nested, dict) and isinstance(nested.get("value"), str):
+            return nested["value"]
+        if isinstance(nested, str):
+            return nested
+    return ""
+
+
 class ModParser:
     def __init__(self, jar_in_jar: bool = False, max_jij_depth: int = 3):
         self.jar_in_jar = jar_in_jar
@@ -92,6 +122,9 @@ class ModParser:
         mod_info_list = []
         nested_paths = []
         names = set(jar_file.namelist())
+        fml_cache_entry = parse_file.find_entry_case_insensitive(
+            jar_file, "META-INF/fml_cache_annotation.json"
+        )
         print("File loading: " + os.path.basename(jar_path))
 
         # Fabric
@@ -131,22 +164,34 @@ class ModParser:
                 if yml_name in names:
                     self.get_yml_mod_info(mod_info_list, jar_file, jar_path, yml_name)
 
-        # Fallback 1: Forge FML annotation cache (only if no primary metadata was found)
-        if not mod_info_list and "META-INF/fml_cache_annotation.json" in names:
+        # Fallback 1: Forge FML annotation cache (@Mod or IFMLLoadingPlugin$Name)
+        if not mod_info_list and fml_cache_entry:
             self.get_fml_cache_fallback_entries(mod_info_list, jar_file, jar_path)
 
-        # Fallback 2: META-INF/MANIFEST.MF (Implementation/Specification or TweakMetaFile/Tweak*)
+        # Fallback 2: META-INF/MANIFEST.MF (Implementation/Specification, Tweak*, Automatic-Module-Name, FMLCorePlugin)
         if not mod_info_list:
             manifest_entry = parse_manifest.get_manifest_mod_info(jar_file, jar_path)
             if manifest_entry:
                 mod_info_list.append(manifest_entry)
 
-        # Fallback 3: Risugami's ModLoader
+        # Fallback 3: Empty MANIFEST.MF + fml_cache_annotation.json present -> Forge (FML Cache) with filename
+        if not mod_info_list and fml_cache_entry:
+            mod_info_list.append(
+                {
+                    "name": os.path.basename(jar_path),
+                    "version": parse_manifest.read_manifest_version(jar_file),
+                    "icon": "",
+                    "parsed": "fml_cache_annotation.json",
+                    "file": os.path.basename(jar_path),
+                }
+            )
+
+        # Fallback 4: Risugami's ModLoader
         if not mod_info_list:
             rml_pattern = re.compile(r"^mod_(\w+)\.class$")
             self.get_rml_name(mod_info_list, jar_file, jar_path, rml_pattern)
 
-        # Fallback 4: Raw filename
+        # Fallback 5: Raw filename
         if not mod_info_list:
             mod_info_list.append(
                 {
@@ -158,12 +203,16 @@ class ModParser:
                 }
             )
 
-        # Fill remaining missing versions across entries from the same archive
+        # Fill remaining missing versions and resolve icons (with generic icon.png/logo.png fallback)
         known_versions = {
             m["name"]: m["version"]
             for m in mod_info_list
             if parse_file.is_valid_metadata_value(m.get("version", ""))
         }
+        generic_icon_checked = False
+        generic_icon_path = ""
+        generic_icon_bytes = None
+
         for entry in mod_info_list:
             if not parse_file.is_valid_metadata_value(entry.get("version", "")):
                 entry["version"] = known_versions.get(entry["name"], "NONE")
@@ -173,7 +222,19 @@ class ModParser:
             entry.setdefault("icon_blur", None)
             entry.setdefault("banner", "")
 
-            entry["icon_data"] = parse_file.read_icon_bytes(jar_file, icon_name)
+            icon_data = parse_file.read_icon_bytes(jar_file, icon_name) if icon_name else None
+            if not icon_data:
+                if not generic_icon_checked:
+                    generic_icon_checked = True
+                    generic_icon_path = parse_file.find_fallback_icon(jar_file)
+                    if generic_icon_path:
+                        generic_icon_bytes = parse_file.read_icon_bytes(jar_file, generic_icon_path)
+                if generic_icon_bytes:
+                    entry["icon"] = generic_icon_path
+                    icon_name = generic_icon_path
+                    icon_data = generic_icon_bytes
+
+            entry["icon_data"] = icon_data
             if banner_name and banner_name.lower() != icon_name.lower():
                 entry["banner_data"] = parse_file.read_icon_bytes(jar_file, banner_name)
             else:
@@ -191,30 +252,41 @@ class ModParser:
     # Forge fallback chain: Forge metadata -> fml_cache_annotation -> MANIFEST.MF
     # ------------------------------------------------------------------
     def _read_fml_cache_annotations(self, jar_file: zipfile.ZipFile, jar_path: str = "") -> list:
-        file_data = "META-INF/fml_cache_annotation.json"
-        if file_data not in jar_file.namelist():
+        file_data = parse_file.find_entry_case_insensitive(
+            jar_file, "META-INF/fml_cache_annotation.json"
+        )
+        if not file_data:
             return []
 
         data = parse_file.load_json_from_jar(jar_file, file_data, jar_path)
-        results = []
         if not isinstance(data, dict):
-            return results
+            return []
+
+        mod_entries = []
+        plugin_name_entries = []
 
         for value in data.values():
             if not isinstance(value, dict):
                 continue
             for annotation in value.get("annotations", []):
-                if (
-                    annotation.get("type") == "CLASS"
-                    and annotation.get("name") == "Lnet/minecraftforge/fml/common/Mod;"
-                ):
+                if annotation.get("type") != "CLASS":
+                    continue
+
+                ann_name = annotation.get("name", "")
+                if ann_name in FML_MOD_ANNOTATIONS:
                     values = annotation.get("values", {})
                     modid = values.get("modid", {}).get("value", "")
                     name = values.get("name", {}).get("value", "")
                     version = values.get("version", {}).get("value", "")
                     if modid or name or version:
-                        results.append({"modid": modid, "name": name, "version": version})
-        return results
+                        mod_entries.append({"modid": modid, "name": name, "version": version})
+                elif ann_name in FML_PLUGIN_NAME_ANNOTATIONS:
+                    plugin_name = _extract_single_annotation_value(annotation)
+                    if parse_file.is_valid_metadata_value(plugin_name):
+                        plugin_name_entries.append({"modid": "", "name": plugin_name, "version": ""})
+
+        # Prefer @Mod entries when present; fall back to IFMLLoadingPlugin$Name
+        return mod_entries if mod_entries else plugin_name_entries
 
     @staticmethod
     def _find_fml_cache_match(fml_entries: list, modid: str):

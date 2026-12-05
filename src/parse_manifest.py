@@ -3,6 +3,7 @@ import zipfile
 
 from src import parse_file
 
+FORGE_MANIFEST_PREFIXES = ("fmlcoreplugin", "fmlmodtype", "fmlat", "tweak")
 
 def read_manifest_from_jar(jar_file: zipfile.ZipFile) -> dict:
     """Parse main-section key/value attributes from META-INF/MANIFEST.MF."""
@@ -61,6 +62,17 @@ def _first_valid_attr(lower_manifest: dict, *keys) -> str:
     return ""
 
 
+def _parse_automatic_module_name(raw_value: str) -> str:
+    """Extract the final dot-separated segment from Automatic-Module-Name."""
+    if not parse_file.is_valid_metadata_value(raw_value):
+        return ""
+    parts = [part.strip() for part in raw_value.split(".") if part.strip()]
+    if not parts:
+        return ""
+    candidate = parts[-1]
+    return candidate if parse_file.is_valid_metadata_value(candidate) else ""
+
+
 def _find_tweak_meta_entry(jar_file: zipfile.ZipFile, meta_filename: str):
     cleaned = meta_filename.replace("\\", "/").lstrip("/")
     if not cleaned:
@@ -81,17 +93,19 @@ def get_manifest_mod_info(jar_file: zipfile.ZipFile, jar_path: str):
     """
     Extract fallback mod metadata from META-INF/MANIFEST.MF:
     1. Implementation-* / Specification-* (Title, Version, Vendor)
-    2. TweakMetaFile JSON (e.g. META-INF/betterfps.json) filled with Tweak* attributes
+    2. TweakMetaFile JSON (e.g. META-INF/betterfps.json) filled with Tweak* / Automatic-Module-Name
     3. Direct TweakName / TweakVersion / TweakAuthor attributes
-    4. Partial Implementation/Specification version or vendor
+    4. Automatic-Module-Name fallback (uses the last dot-separated segment for modid and name)
+    5. Partial Implementation/Specification version or vendor
+    6. FMLCorePlugin / Tweak* presence (always tagged as "Forge (Manifest)")
     """
     manifest = read_manifest_from_jar(jar_file)
     if not manifest:
         return None
 
     lower_manifest = {k.lower(): v for k, v in manifest.items()}
-    has_fml_core_plugin = any(k.startswith("fmlcoreplugin") for k in lower_manifest)
-    loader_name = "Forge (Manifest)" if has_fml_core_plugin else "Manifest"
+    is_forge_manifest = any(k.startswith(FORGE_MANIFEST_PREFIXES) for k in lower_manifest)
+    loader_name = "Forge (Manifest)" if is_forge_manifest else "Manifest"
 
     impl_title = _first_valid_attr(lower_manifest, "implementation-title", "specification-title")
     impl_version = _first_valid_attr(lower_manifest, "implementation-version", "specification-version")
@@ -101,10 +115,12 @@ def get_manifest_mod_info(jar_file: zipfile.ZipFile, jar_path: str):
     tweak_version = _first_valid_attr(lower_manifest, "tweakversion")
     tweak_author = _first_valid_attr(lower_manifest, "tweakauthor")
     tweak_meta_file = lower_manifest.get("tweakmetafile", "").strip()
+    auto_module_name = _parse_automatic_module_name(lower_manifest.get("automatic-module-name", ""))
 
     # 1. Standard Implementation / Specification metadata
     if impl_title:
         return {
+            "modid": auto_module_name,
             "name": impl_title,
             "version": impl_version or tweak_version,
             "author": impl_vendor or tweak_author,
@@ -134,9 +150,10 @@ def get_manifest_mod_info(jar_file: zipfile.ZipFile, jar_path: str):
                     else parse_file.infer_issues_url(fixed_url)
                 )
 
+                modid = str(data.get("id", "") or "") or auto_module_name
                 name = data.get("name") or data.get("id") or ""
                 if not parse_file.is_valid_metadata_value(name):
-                    name = tweak_name or os.path.basename(jar_path)
+                    name = tweak_name or auto_module_name or os.path.basename(jar_path)
 
                 version = data.get("version") or ""
                 if not parse_file.is_valid_metadata_value(version):
@@ -148,7 +165,7 @@ def get_manifest_mod_info(jar_file: zipfile.ZipFile, jar_path: str):
                     author = tweak_author or impl_vendor
 
                 return {
-                    "modid": str(data.get("id", "") or ""),
+                    "modid": modid,
                     "name": name,
                     "version": version,
                     "author": author,
@@ -160,23 +177,37 @@ def get_manifest_mod_info(jar_file: zipfile.ZipFile, jar_path: str):
                     "issues": issues_url,
                     "icon": parse_file.normalize_icon_field(data.get("icon") or data.get("logoFile") or ""),
                     "parsed": os.path.basename(meta_entry),
-                    "loader_name": loader_name,
+                    "loader_name": "Forge (Manifest)",
                     "file": os.path.basename(jar_path),
                 }
 
     # 3. Direct TweakName / TweakVersion / TweakAuthor fallback
     if tweak_name or tweak_version or tweak_author:
         return {
-            "name": tweak_name or os.path.basename(jar_path),
+            "modid": auto_module_name,
+            "name": tweak_name or auto_module_name or os.path.basename(jar_path),
             "version": tweak_version or impl_version,
             "author": tweak_author or impl_vendor,
+            "icon": "",
+            "parsed": "MANIFEST.MF",
+            "loader_name": "Forge (Manifest)",
+            "file": os.path.basename(jar_path),
+        }
+
+    # 4. Automatic-Module-Name fallback (e.g. MixinBootstrap, Kotlin for Forge)
+    if auto_module_name:
+        return {
+            "modid": auto_module_name,
+            "name": auto_module_name,
+            "version": impl_version or tweak_version,
+            "author": impl_vendor or tweak_author,
             "icon": "",
             "parsed": "MANIFEST.MF",
             "loader_name": loader_name,
             "file": os.path.basename(jar_path),
         }
 
-    # 4. Partial Implementation / Specification fallback (version or vendor without title)
+    # 5. Partial Implementation / Specification fallback (version or vendor without title)
     if impl_version or impl_vendor:
         return {
             "name": os.path.basename(jar_path),
@@ -185,6 +216,18 @@ def get_manifest_mod_info(jar_file: zipfile.ZipFile, jar_path: str):
             "icon": "",
             "parsed": "MANIFEST.MF",
             "loader_name": loader_name,
+            "file": os.path.basename(jar_path),
+        }
+
+    # 6. FMLCorePlugin or Tweak* marker without extra attributes -> still classify as Forge (Manifest)
+    if is_forge_manifest:
+        return {
+            "name": os.path.basename(jar_path),
+            "version": "",
+            "author": "",
+            "icon": "",
+            "parsed": "MANIFEST.MF",
+            "loader_name": "Forge (Manifest)",
             "file": os.path.basename(jar_path),
         }
 
