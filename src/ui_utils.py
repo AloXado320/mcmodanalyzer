@@ -199,3 +199,16 @@ def format_display_html(
         return mc_colors_to_html(text, preserve_newlines=preserve_newlines, linkify=linkify)
     clean = strip_mc_colors(text)
     return _render_text_segment(clean, preserve_newlines=preserve_newlines, linkify=linkify)
+
+def group_entries_by_source(entries: list) -> list:
+    """Group mod entries by metadata source file, preserving discovery order."""
+    grouped = []
+    index_map = {}
+    for mod_info in entries:
+        src = mod_info.get("parsed", "")
+        if src not in index_map:
+            index_map[src] = len(grouped)
+            grouped.append((src, [mod_info]))
+        else:
+            grouped[index_map[src]][1].append(mod_info)
+    return grouped

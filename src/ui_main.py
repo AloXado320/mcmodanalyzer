@@ -3,7 +3,8 @@ import os
 from src import parse_file
 from src.parse_mod import ModParser
 from src.ui_config import AppConfig, MAX_RECENT_FOLDERS
-from src import ui_utils
+from src.ui_panel import ModDetailPanel
+from src.ui_table import ModTableWidget
 
 # Try importing PySide6 first, fall back to PySide2
 try:
@@ -14,54 +15,6 @@ except ImportError:
     from PySide2 import QtWidgets, QtCore, QtGui
     QAction = QtWidgets.QAction
     print("Using PySide2")
-
-
-HTML_ROLE = QtCore.Qt.UserRole + 10
-
-
-class RichTextDelegate(QtWidgets.QStyledItemDelegate):
-    """Renders Minecraft-colored HTML directly inside QTableWidgetItem with native alignment."""
-
-    def paint(self, painter, option, index):
-        html_text = index.data(HTML_ROLE)
-        if not html_text:
-            super().paint(painter, option, index)
-            return
-
-        opt = QtWidgets.QStyleOptionViewItem(option)
-        self.initStyleOption(opt, index)
-        style = opt.widget.style() if opt.widget else QtWidgets.QApplication.style()
-
-        text_rect = style.subElementRect(QtWidgets.QStyle.SE_ItemViewItemText, opt, opt.widget)
-        if not text_rect.isValid() or text_rect.width() <= 0:
-            text_rect = QtCore.QRect(opt.rect)
-
-        text_margin = style.pixelMetric(QtWidgets.QStyle.PM_FocusFrameHMargin, opt, opt.widget) + 1
-        text_rect = text_rect.adjusted(text_margin, 0, -text_margin, 0)
-
-        opt.text = ""
-        style.drawControl(QtWidgets.QStyle.CE_ItemViewItem, opt, painter, opt.widget)
-
-        doc = QtGui.QTextDocument()
-        doc.setDocumentMargin(0)
-        doc.setDefaultFont(opt.font)
-        doc.setTextWidth(max(1, text_rect.width()))
-
-        color_role = (
-            QtGui.QPalette.HighlightedText
-            if (opt.state & QtWidgets.QStyle.State_Selected)
-            else QtGui.QPalette.Text
-        )
-        default_color = opt.palette.color(color_role).name()
-        doc.setDefaultStyleSheet(f"body {{ color: {default_color}; margin: 0; padding: 0; }}")
-        doc.setHtml(f"<body>{html_text}</body>")
-
-        painter.save()
-        painter.setClipRect(text_rect)
-        y_offset = text_rect.top() + (text_rect.height() - doc.size().height()) / 2.0
-        painter.translate(QtCore.QPointF(text_rect.left(), max(float(text_rect.top()), y_offset)))
-        doc.drawContents(painter, QtCore.QRectF(0, 0, text_rect.width(), text_rect.height()))
-        painter.restore()
 
 
 class ScanWorker(QtCore.QThread):
@@ -190,13 +143,10 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         self.config = config
         self.folder_path = ""
 
-        self.check_buttons = {}
-        self.file_labels = {}
         self.jarfiles = {}
         self.file_mtimes = {}
         self.last_selected_mod = None
         self.image_cache = {}
-        self.detail_tabs = []
         self.scan_worker = None
         self._pending_sync = False
 
@@ -237,42 +187,15 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         self.file_count_label.hide()
         self.main_layout.addWidget(self.file_count_label)
 
-        # Mod list table
-        self.table_widget = QtWidgets.QTableWidget()
-        self.table_widget.setColumnCount(6)
-        self.table_widget.setHorizontalHeaderLabels(["", "Image", "Name", "Version", "Loaders", "File"])
-        self.table_widget.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
-        self.table_widget.horizontalHeader().setStretchLastSection(True)
-        self.table_widget.verticalHeader().setVisible(False)
-        self.table_widget.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.table_widget.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self.table_widget.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Fixed)
-        self.table_widget.setColumnWidth(0, 22)
-        self.table_widget.setColumnWidth(1, 128)
-
-        # Use RichTextDelegate for Name and Version columns so colored text matches native alignment
-        self.rich_delegate = RichTextDelegate(self.table_widget)
-        self.table_widget.setItemDelegateForColumn(2, self.rich_delegate)
-        self.table_widget.setItemDelegateForColumn(3, self.rich_delegate)
-
-        self.table_widget.itemClicked.connect(self.handle_row_click)
-        self.table_widget.currentCellChanged.connect(self.handle_keyboard_selection)
+        # Mod table (src/ui_table.py)
+        self.table_widget = ModTableWidget(self.config, self.get_cached_image, self)
+        self.table_widget.mod_selected.connect(self.on_mod_selected)
+        self.table_widget.mod_toggle_requested.connect(self.toggle_file_extension)
         self.main_layout.addWidget(self.table_widget, stretch=1)
 
-        # Persistent bottom detail panel
-        self.detail_frame = QtWidgets.QFrame()
-        self.detail_frame.setFrameShape(QtWidgets.QFrame.StyledPanel)
-        self.detail_layout = QtWidgets.QVBoxLayout(self.detail_frame)
-        self.detail_layout.setContentsMargins(6, 6, 6, 6)
-
-        self.tab_widget = QtWidgets.QTabWidget()
-        self.tab_widget.setTabPosition(QtWidgets.QTabWidget.South)
-        self.tab_widget.currentChanged.connect(self.on_tab_changed)
-        self.detail_layout.addWidget(self.tab_widget)
-
-        self.detail_frame.setMinimumHeight(90)
-        self.detail_frame.hide()
-        self.main_layout.addWidget(self.detail_frame)
+        # Persistent bottom detail panel (src/ui_panel.py)
+        self.detail_panel = ModDetailPanel(self.config, self.get_cached_image, self)
+        self.main_layout.addWidget(self.detail_panel)
 
         # Prism-style bottom filter bar ("Filter:" label + empty input)
         search_layout = QtWidgets.QHBoxLayout()
@@ -445,8 +368,8 @@ class ModAnalyzer(QtWidgets.QMainWindow):
     def toggle_enable_credits_contributors(self):
         self.config.enable_credits_contributors = not self.config.enable_credits_contributors
         self.config.save_config()
-        if self.last_selected_mod and self.detail_frame.isVisible():
-            self.update_detail_view()
+        if self.last_selected_mod and self.detail_panel.isVisible():
+            self.detail_panel.show_mod(self.last_selected_mod, self.jarfiles.get(self.last_selected_mod, []))
 
     def toggle_jar_in_jar(self):
         self.config.jar_in_jar = not self.config.jar_in_jar
@@ -471,7 +394,7 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         self.jarfiles.clear()
         self.file_mtimes.clear()
         self.image_cache.clear()
-        self.table_widget.setRowCount(0)
+        self.table_widget.clear_table()
 
         disk_files = self._list_disk_files()
         jar_paths = list(disk_files.keys())
@@ -524,109 +447,43 @@ class ModAnalyzer(QtWidgets.QMainWindow):
             self.sync_folder_changes()
 
     # ------------------------------------------------------------------
-    # Grouping helper & table rendering
+    # Table / Panel coordination
     # ------------------------------------------------------------------
-    @staticmethod
-    def _group_entries_by_source(entries: list) -> list:
-        grouped = []
-        index_map = {}
-        for mod_info in entries:
-            src = mod_info.get("parsed", "")
-            if src not in index_map:
-                index_map[src] = len(grouped)
-                grouped.append((src, [mod_info]))
-            else:
-                grouped[index_map[src]][1].append(mod_info)
-        return grouped
-
     def rebuild_table(self):
         previous_selected = self.last_selected_mod
-
-        self.table_widget.setUpdatesEnabled(False)
-        self.table_widget.blockSignals(True)
-        self.table_widget.setRowCount(0)
-        self.check_buttons.clear()
-        self.file_labels.clear()
-
-        mod_entries = [(jar_path, entries[0]) for jar_path, entries in self.jarfiles.items() if entries]
-        mod_entries.sort(
-            key=lambda item: ui_utils.get_sort_name(
-                item[1].get("name", ""), self.config.disable_definite_name_order
-            )
-        )
-
-        selected_row = -1
-        for row_idx, (jar_path, primary_info) in enumerate(mod_entries):
-            self.display_info(jar_path, primary_info)
-            if jar_path == previous_selected:
-                selected_row = row_idx
-
-        self.table_widget.blockSignals(False)
-        self.table_widget.setUpdatesEnabled(True)
-
+        selected_row = self.table_widget.populate(self.jarfiles, previous_selected)
         self.apply_search_filter()
 
         if selected_row >= 0 and not self.table_widget.isRowHidden(selected_row):
+            self.table_widget.blockSignals(True)
             self.table_widget.selectRow(selected_row)
-            self.update_detail_view()
+            self.table_widget.blockSignals(False)
+            self.detail_panel.show_mod(previous_selected, self.jarfiles[previous_selected])
         elif previous_selected not in self.jarfiles:
             self.reset_selected_mod()
 
     def apply_search_filter(self, _text=None):
-        query = self.search_input.text().strip().lower()
-        visible_count = 0
-        selected_hidden = False
-
-        for row in range(self.table_widget.rowCount()):
-            jar_path = self.get_jar_path_from_row(row)
-            if not jar_path or jar_path not in self.jarfiles:
-                self.table_widget.setRowHidden(row, True)
-                continue
-
-            if not query:
-                matches = True
-            else:
-                entries = self.jarfiles[jar_path]
-                tokens = [entries[0].get("file", "")]
-                for entry in entries:
-                    raw_src = entry.get("parsed", "")
-                    tokens.extend(
-                        [
-                            ui_utils.strip_mc_colors(entry.get("name", "")),
-                            ui_utils.strip_mc_colors(entry.get("version", "")),
-                            ui_utils.strip_mc_colors(entry.get("author", "")),
-                            raw_src,
-                            ui_utils.get_loader_display_name(raw_src, friendly=True),
-                        ]
-                    )
-                matches = query in " ".join(tokens).lower()
-
-            self.table_widget.setRowHidden(row, not matches)
-            if matches:
-                visible_count += 1
-            elif jar_path == self.last_selected_mod:
-                selected_hidden = True
-
+        query = self.search_input.text().strip()
+        visible_count, selected_hidden = self.table_widget.apply_filter(
+            query, self.jarfiles, self.last_selected_mod
+        )
         if selected_hidden:
             self.reset_selected_mod()
 
         self.update_display(visible_count=visible_count if query else None)
 
-    @staticmethod
-    def _make_cache_key(jar_path: str, icon_file: str, parsed_file: str):
-        base_path = jar_path[:-9] if jar_path.endswith(".disabled") else jar_path
-        return (base_path, icon_file, parsed_file)
-
-    @staticmethod
-    def bytes_to_pixmap(img_data: bytes):
-        qimage = QtGui.QImage()
-        if not qimage.loadFromData(img_data):
-            return None
-        return QtGui.QPixmap.fromImage(qimage)
+    def on_mod_selected(self, jar_path: str):
+        if not jar_path or jar_path not in self.jarfiles:
+            self.reset_selected_mod()
+            return
+        if self.last_selected_mod == jar_path and self.detail_panel.isVisible():
+            return
+        self.last_selected_mod = jar_path
+        self.detail_panel.show_mod(jar_path, self.jarfiles[jar_path])
 
     def reset_selected_mod(self):
         self.last_selected_mod = None
-        self.detail_frame.hide()
+        self.detail_panel.clear_panel()
 
     def update_display(self, visible_count=None):
         total_count = len(self.jarfiles)
@@ -645,416 +502,20 @@ class ModAnalyzer(QtWidgets.QMainWindow):
             f"{prefix}Total: {total_count} | Enabled: {enabled_count} | Disabled: {disabled_count}{suffix}"
         )
 
-    def _make_text_item(self, raw_text: str) -> QtWidgets.QTableWidgetItem:
-        clean_text = ui_utils.strip_mc_colors(raw_text)
-        item = QtWidgets.QTableWidgetItem(clean_text)
-        item.setTextAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
-        if self.config.enable_colored_text and ui_utils.has_mc_colors(raw_text):
-            item.setData(HTML_ROLE, ui_utils.mc_colors_to_html(raw_text))
-        return item
-
-    def display_info(self, jar_path: str, mod_info: dict):
-        img = self.get_cached_image(
-            jar_path,
-            mod_info.get("icon"),
-            mod_info.get("parsed"),
-            height=32,
-            blur=mod_info.get("icon_blur"),
-        )
-
-        row = self.table_widget.rowCount()
-        self.table_widget.insertRow(row)
-        self.table_widget.setRowHeight(row, 34)
-
-        # Column 0: Enable/Disable checkbox
-        check_button = QtWidgets.QCheckBox()
-        check_button.setChecked(not jar_path.endswith(".disabled"))
-        check_button.setProperty("jar_path", jar_path)
-        check_button.clicked.connect(self.on_checkbox_clicked)
-        check_button.setFixedSize(16, 32)
-        self.table_widget.setCellWidget(row, 0, check_button)
-        self.check_buttons[jar_path] = check_button
-
-        # Column 1: Icon
-        if img:
-            image_label = QtWidgets.QLabel()
-            image_label.setPixmap(img)
-            image_label.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
-            self.table_widget.setCellWidget(row, 1, image_label)
-
-        # Column 2 & 3: Name & Version
-        self.table_widget.setItem(row, 2, self._make_text_item(mod_info.get("name", "")))
-        self.table_widget.setItem(row, 3, self._make_text_item(mod_info.get("version", "")))
-
-        # Column 4: Deduplicated loaders (friendly by default unless Enable filename names is checked)
-        friendly = not self.config.enable_filename_names
-        grouped = self._group_entries_by_source(self.jarfiles[jar_path])
-        loader_labels = []
-        for src, group_entries in grouped:
-            label = ui_utils.get_loader_display_name(src, friendly=friendly)
-            if len(group_entries) > 1:
-                label = f"{label} ({len(group_entries)})"
-            loader_labels.append(label)
-
-        nested_count = len(self.jarfiles[jar_path][0].get("nested_mods", []))
-        loaders_text = ", ".join(loader_labels)
-        if nested_count:
-            loaders_text += f" (+{nested_count} JiJ)"
-        parsed_item = QtWidgets.QTableWidgetItem(loaders_text)
-        parsed_item.setTextAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
-        self.table_widget.setItem(row, 4, parsed_item)
-
-        # Column 5: File name (stores exact jar_path in UserRole)
-        file_item = QtWidgets.QTableWidgetItem(mod_info["file"])
-        file_item.setData(QtCore.Qt.UserRole, jar_path)
-        file_item.setTextAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
-        self.table_widget.setItem(row, 5, file_item)
-        self.file_labels[jar_path] = file_item
-
-    def get_jar_path_from_row(self, row: int):
-        file_item = self.table_widget.item(row, 5)
-        return file_item.data(QtCore.Qt.UserRole) if file_item else None
-
-    def handle_row_click(self, item):
-        jar_path = self.get_jar_path_from_row(item.row())
-        if jar_path:
-            self.select_mod(jar_path)
-        else:
-            self.reset_selected_mod()
-
-    def handle_keyboard_selection(self, current_row, _current_col, _prev_row, _prev_col):
-        if current_row >= 0 and not self.table_widget.isRowHidden(current_row):
-            jar_path = self.get_jar_path_from_row(current_row)
-            if jar_path:
-                self.select_mod(jar_path)
-                return
-        self.reset_selected_mod()
-
-    def select_mod(self, jar_path: str):
-        if self.last_selected_mod == jar_path and self.detail_frame.isVisible():
-            return
-        self.last_selected_mod = jar_path
-        self.update_detail_view()
-
     # ------------------------------------------------------------------
-    # Persistent detail panel
+    # Image cache & scaling
     # ------------------------------------------------------------------
-    def _create_reusable_tab(self) -> dict:
-        tab = QtWidgets.QWidget()
-        outer_layout = QtWidgets.QVBoxLayout(tab)
-        outer_layout.setContentsMargins(6, 6, 6, 6)
-        outer_layout.setSpacing(6)
+    @staticmethod
+    def _make_cache_key(jar_path: str, icon_file: str, parsed_file: str):
+        base_path = jar_path[:-9] if jar_path.endswith(".disabled") else jar_path
+        return (base_path, icon_file, parsed_file)
 
-        submod_bar = QtWidgets.QWidget()
-        submod_layout = QtWidgets.QHBoxLayout(submod_bar)
-        submod_layout.setContentsMargins(0, 0, 0, 0)
-        submod_layout.setSpacing(6)
-
-        submod_label = QtWidgets.QLabel()
-        submod_combo = QtWidgets.QComboBox()
-        submod_combo.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-        submod_layout.addWidget(submod_label)
-        submod_layout.addWidget(submod_combo)
-        submod_bar.hide()
-        outer_layout.addWidget(submod_bar)
-
-        content_layout = QtWidgets.QHBoxLayout()
-        content_layout.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop)
-        content_layout.setSpacing(10)
-
-        icon_label = QtWidgets.QLabel()
-        icon_label.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop)
-        content_layout.addWidget(icon_label)
-
-        details_browser = QtWidgets.QTextBrowser()
-        details_browser.setOpenExternalLinks(True)
-        details_browser.setReadOnly(True)
-        details_browser.setSizePolicy(
-            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding
-        )
-        content_layout.addWidget(details_browser)
-
-        outer_layout.addLayout(content_layout)
-
-        tab_info = {
-            "widget": tab,
-            "submod_bar": submod_bar,
-            "submod_label": submod_label,
-            "submod_combo": submod_combo,
-            "icon_label": icon_label,
-            "browser": details_browser,
-            "entries": [],
-            "jar_path": "",
-        }
-        submod_combo.currentIndexChanged.connect(
-            lambda idx, info=tab_info: self._on_submod_changed(info, idx)
-        )
-        return tab_info
-
-    def _build_mod_html(self, mod_info: dict, include_version: bool = False) -> str:
-        enable_colors = self.config.enable_colored_text
-        html_parts = []
-
-        raw_name = mod_info.get("name", "")
-        url = mod_info.get("url", "")
-        name_html = ui_utils.format_display_html(
-            raw_name, enable_colors=enable_colors, linkify=(not bool(url))
-        )
-        author_raw = mod_info.get("author", "")
-
-        if url:
-            link_style = "text-decoration: underline;"
-            if not (enable_colors and ui_utils.has_mc_colors(raw_name)):
-                link_style += " color: #4ea1ff;"
-            name_text = f'<a href="{url}" style="{link_style}">{name_html}</a>'
-        else:
-            name_text = name_html
-
-        version_text = ""
-        if include_version and mod_info.get("version"):
-            ver_html = ui_utils.format_display_html(mod_info["version"], enable_colors=enable_colors)
-            version_text = f" <span style='color: gray;'>({ver_html})</span>"
-
-        author_text = ""
-        if author_raw:
-            author_html = ui_utils.format_display_html(
-                author_raw, enable_colors=enable_colors, linkify=True
-            )
-            author_text = f" by {author_html}"
-
-        html_parts.append(
-            f"<div style='font-size: 14px; margin-bottom: 8px;'>{name_text}{version_text}{author_text}</div>"
-        )
-
-        if mod_info.get("description"):
-            desc_clean = mod_info["description"].strip()
-            if desc_clean:
-                desc_html = ui_utils.format_display_html(
-                    desc_clean,
-                    enable_colors=enable_colors,
-                    preserve_newlines=True,
-                    linkify=True,
-                )
-                html_parts.append(f"<div style='margin-bottom: 8px;'>{desc_html}</div>")
-
-        if self.config.enable_credits_contributors:
-            if mod_info.get("credits"):
-                credits_clean = mod_info["credits"].strip()
-                if credits_clean:
-                    credits_html = ui_utils.format_display_html(
-                        credits_clean,
-                        enable_colors=enable_colors,
-                        preserve_newlines=True,
-                        linkify=True,
-                    )
-                    html_parts.append(f"<div style='margin-bottom: 8px;'><b>Credits:</b> {credits_html}</div>")
-
-            if mod_info.get("contributors"):
-                contrib_clean = mod_info["contributors"].strip()
-                if contrib_clean:
-                    contrib_html = ui_utils.format_display_html(
-                        contrib_clean,
-                        enable_colors=enable_colors,
-                        preserve_newlines=True,
-                        linkify=True,
-                    )
-                    html_parts.append(
-                        f"<div style='margin-bottom: 8px;'><b>Contributors:</b> {contrib_html}</div>"
-                    )
-
-        if mod_info.get("license"):
-            lic_html = ui_utils.format_display_html(
-                mod_info["license"], enable_colors=enable_colors, linkify=True
-            )
-            html_parts.append(f"<div style='margin-bottom: 8px;'><b>License:</b> {lic_html}</div>")
-
-        if mod_info.get("issues"):
-            issues = mod_info["issues"]
-            html_parts.append(
-                f"<div style='margin-bottom: 8px;'><b>Report issues to:</b> "
-                f'<a href="{issues}" style="text-decoration: underline; color: #4ea1ff;">{issues}</a></div>'
-            )
-
-        return "".join(html_parts)
-
-    def _build_jij_html(self, nested_mods: list) -> str:
-        enable_colors = self.config.enable_colored_text
-        friendly = not self.config.enable_filename_names
-        rows = []
-        for mod in nested_mods:
-            name = ui_utils.format_display_html(mod.get("name", "Unknown"), enable_colors=enable_colors)
-            version = ui_utils.format_display_html(mod.get("version", ""), enable_colors=enable_colors)
-            loader = ui_utils.get_loader_display_name(mod.get("parsed", ""), friendly=friendly)
-            path = mod.get("jar_path_in_parent", mod.get("file", ""))
-            rows.append(
-                f"<li><b>{name}</b> <code>{version}</code> "
-                f"<span style='color: gray;'>({loader} &mdash; {path})</span></li>"
-            )
-        return f"<div><b>Embedded JAR-in-JAR libraries ({len(nested_mods)}):</b><ul>{''.join(rows)}</ul></div>"
-
-    def _render_tab_entry(self, tab_info: dict, selected_index: int):
-        entries = tab_info["entries"]
-        jar_path = tab_info["jar_path"]
-        icon_label = tab_info["icon_label"]
-        browser = tab_info["browser"]
-
-        if not entries:
-            return
-
-        if len(entries) > 1 and selected_index == len(entries):
-            icon_label.clear()
-            icon_label.hide()
-            combined = "<hr>".join(self._build_mod_html(m, include_version=True) for m in entries)
-            browser.setHtml(combined)
-            return
-
-        mod_info = entries[min(selected_index, len(entries) - 1)]
-        parsed_src = mod_info.get("parsed")
-
-        # Prefer bannerFile for the detail panel; fall back to list icon + iconBlur/logoBlur
-        img = None
-        if mod_info.get("banner"):
-            img = self.get_cached_image(
-                jar_path,
-                mod_info.get("banner"),
-                parsed_src,
-                height=64,
-            )
-        if not img:
-            img = self.get_cached_image(
-                jar_path,
-                mod_info.get("icon"),
-                parsed_src,
-                height=64,
-                blur=mod_info.get("icon_blur"),
-            )
-
-        if img:
-            icon_label.setPixmap(img)
-            icon_label.setFixedSize(img.width(), max(img.height(), 64))
-            icon_label.show()
-        else:
-            icon_label.clear()
-            icon_label.hide()
-
-        browser.setHtml(self._build_mod_html(mod_info, include_version=(len(entries) > 1)))
-
-    def _on_submod_changed(self, tab_info: dict, idx: int):
-        if idx < 0:
-            return
-        self._render_tab_entry(tab_info, idx)
-        self.adjust_detail_frame_height()
-
-    def update_detail_view(self):
-        if not self.last_selected_mod or self.last_selected_mod not in self.jarfiles:
-            self.detail_frame.hide()
-            return
-
-        entries = self.jarfiles[self.last_selected_mod]
-        grouped = self._group_entries_by_source(entries)
-        nested_mods = entries[0].get("nested_mods", [])
-        friendly = not self.config.enable_filename_names
-
-        tabs_payload = []
-        for src, group_entries in grouped:
-            title = ui_utils.get_loader_display_name(src, friendly=friendly)
-            if len(group_entries) > 1:
-                title = f"{title} ({len(group_entries)})"
-            tabs_payload.append((title, group_entries, None))
-
-        if nested_mods:
-            tabs_payload.append((f"Embedded JARs ({len(nested_mods)})", None, self._build_jij_html(nested_mods)))
-
-        self.detail_frame.setUpdatesEnabled(False)
-        self.tab_widget.blockSignals(True)
-
-        while len(self.detail_tabs) < len(tabs_payload):
-            tab_info = self._create_reusable_tab()
-            self.detail_tabs.append(tab_info)
-            self.tab_widget.addTab(tab_info["widget"], "")
-
-        while len(self.detail_tabs) > len(tabs_payload):
-            idx = len(self.detail_tabs) - 1
-            tab_info = self.detail_tabs.pop()
-            self.tab_widget.removeTab(idx)
-            tab_info["widget"].deleteLater()
-
-        for idx, (title, group_entries, jij_html) in enumerate(tabs_payload):
-            tab_info = self.detail_tabs[idx]
-            self.tab_widget.setTabText(idx, title)
-            tab_info["jar_path"] = self.last_selected_mod
-
-            combo = tab_info["submod_combo"]
-            combo.blockSignals(True)
-            combo.clear()
-
-            if jij_html is not None:
-                tab_info["entries"] = []
-                tab_info["submod_bar"].hide()
-                tab_info["icon_label"].clear()
-                tab_info["icon_label"].hide()
-                tab_info["browser"].setHtml(jij_html)
-            else:
-                tab_info["entries"] = group_entries
-                if len(group_entries) > 1:
-                    tab_info["submod_label"].setText(f"Included mods ({len(group_entries)}):")
-                    for mod_entry in group_entries:
-                        clean_name = ui_utils.strip_mc_colors(mod_entry.get("name", "Unknown"))
-                        clean_ver = ui_utils.strip_mc_colors(mod_entry.get("version", ""))
-                        label = f"{clean_name} ({clean_ver})" if clean_ver else clean_name
-                        combo.addItem(label)
-                    combo.addItem(f"Show all ({len(group_entries)})")
-                    combo.setCurrentIndex(0)
-                    tab_info["submod_bar"].show()
-                else:
-                    tab_info["submod_bar"].hide()
-
-                self._render_tab_entry(tab_info, 0)
-
-            combo.blockSignals(False)
-
-        self.tab_widget.setCurrentIndex(0)
-        self.tab_widget.blockSignals(False)
-
-        if not self.detail_frame.isVisible():
-            self.detail_frame.show()
-
-        self.adjust_detail_frame_height()
-        self.detail_frame.setUpdatesEnabled(True)
-        QtCore.QTimer.singleShot(0, self.adjust_detail_frame_height)
-
-    def on_tab_changed(self, index):
-        if index >= 0:
-            self.adjust_detail_frame_height()
-
-    def adjust_detail_frame_height(self):
-        idx = self.tab_widget.currentIndex()
-        if idx < 0 or idx >= len(self.detail_tabs):
-            return
-
-        tab_info = self.detail_tabs[idx]
-        details_browser = tab_info["browser"]
-        icon_label = tab_info["icon_label"]
-        submod_bar = tab_info["submod_bar"]
-
-        viewport_width = details_browser.viewport().width()
-        if viewport_width > 50:
-            details_browser.document().setTextWidth(viewport_width)
-
-        doc_height = int(details_browser.document().size().height())
-        extra_height = 34 if submod_bar.isVisible() else 0
-        min_height = (125 if icon_label.isVisible() else 90) + extra_height
-        target_height = max(min_height, min(doc_height + 65 + extra_height, 340))
-        self.detail_frame.setFixedHeight(target_height)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if hasattr(self, "detail_frame") and self.detail_frame.isVisible():
-            self.adjust_detail_frame_height()
-
-    def closeEvent(self, event):
-        self.stop_active_worker()
-        super().closeEvent(event)
+    @staticmethod
+    def bytes_to_pixmap(img_data: bytes):
+        qimage = QtGui.QImage()
+        if not qimage.loadFromData(img_data):
+            return None
+        return QtGui.QPixmap.fromImage(qimage)
 
     def get_cached_image(self, jar_path, icon_file, parsed_file, height, blur=None):
         if not icon_file:
@@ -1084,15 +545,7 @@ class ModAnalyzer(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------
     # Enable / Disable mod via file extension
     # ------------------------------------------------------------------
-    def on_checkbox_clicked(self, _checked=False):
-        check_button = self.sender()
-        if not isinstance(check_button, QtWidgets.QCheckBox):
-            return
-        jar_path = check_button.property("jar_path")
-        if jar_path:
-            self.toggle_file_extension(jar_path, check_button)
-
-    def toggle_file_extension(self, jar_path: str, check_button=None):
+    def toggle_file_extension(self, jar_path: str):
         ext_mapping = {
             ".jar": ".jar.disabled",
             ".jar.disabled": ".jar",
@@ -1108,15 +561,11 @@ class ModAnalyzer(QtWidgets.QMainWindow):
                 new_jar_path = jar_path[: -len(ext)] + replacement
                 break
 
-        if check_button is None:
-            check_button = self.check_buttons.get(jar_path)
-
         try:
             os.rename(jar_path, new_jar_path)
         except OSError as e:
             print(f'Error renaming file "{jar_path}": {e}')
-            if check_button:
-                check_button.setChecked(not jar_path.endswith(".disabled"))
+            self.table_widget.set_checkbox_checked(jar_path, not jar_path.endswith(".disabled"))
             return
 
         # Keep mtime map in sync so QFileSystemWatcher ignores our own rename
@@ -1132,23 +581,26 @@ class ModAnalyzer(QtWidgets.QMainWindow):
                 mod_info["file"] = os.path.basename(new_jar_path)
             self.jarfiles[new_jar_path] = entries
 
-        stored_cb = self.check_buttons.pop(jar_path, check_button)
-        if stored_cb:
-            stored_cb.setProperty("jar_path", new_jar_path)
-            stored_cb.setChecked(not new_jar_path.endswith(".disabled"))
-            self.check_buttons[new_jar_path] = stored_cb
-
-        file_item = self.file_labels.pop(jar_path, None)
-        if file_item:
-            file_item.setText(os.path.basename(new_jar_path))
-            file_item.setData(QtCore.Qt.UserRole, new_jar_path)
-            self.file_labels[new_jar_path] = file_item
+        self.table_widget.update_mod_path(jar_path, new_jar_path)
 
         if self.last_selected_mod == jar_path:
             self.last_selected_mod = new_jar_path
+            self.detail_panel.update_jar_path(jar_path, new_jar_path)
 
         query = self.search_input.text().strip()
         if query:
             self.apply_search_filter()
         else:
             self.update_display()
+
+    # ------------------------------------------------------------------
+    # Window events
+    # ------------------------------------------------------------------
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "detail_panel") and self.detail_panel.isVisible():
+            self.detail_panel.adjust_height()
+
+    def closeEvent(self, event):
+        self.stop_active_worker()
+        super().closeEvent(event)
