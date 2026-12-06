@@ -1,7 +1,7 @@
 import os
 import zipfile
 
-from src import parse_file, parse_manifest
+from src import list_class, parse_file, parse_manifest
 from src.lib import classfile
 
 
@@ -36,14 +36,6 @@ METADATA_FIELDS = {
 }
 
 _SENTINEL_VALUES = {"<ref>", "<field>", "<static>"}
-
-# Table mapping (MANIFEST.MF attribute, substring match, .class path inside JAR)
-CLASS_MANIFEST_RULES = [
-    ("FMLCorePlugin", "MorePlanetsPlugin", "com/stevekung/moreplanets/core/MorePlanetsMod.class"),
-    ("FMLCorePlugin", "ObfuscatePlugin", "com/mrcrayfish/obfuscate/Obfuscate.class"),
-    ("FMLCorePlugin", "multihotbar.asm.FmlLoadingPlugin", "com/rolandoislas/multihotbar/asm/ModContainer.class"),
-    ("Implementation-Title", "Bansoukou", "zone/rong/bansoukou/BansoukouCoreMod$Container.class"),
-]
 
 
 def _resolve_cp_member(cp, index):
@@ -215,15 +207,15 @@ def extract_mod_metadata(cf: dict) -> dict:
 
 
 def find_matching_class_paths(manifest: dict) -> list:
-    """Return deduplicated .class paths matching CLASS_MANIFEST_RULES for the given MANIFEST.MF."""
-    if not manifest:
+    """Return deduplicated .class paths matching list_class.CLASS_MANIFEST_RULES."""
+    if not manifest or not list_class.CLASS_MANIFEST_RULES:
         return []
 
     lower_manifest = {k.lower(): v for k, v in manifest.items()}
     matched_paths = []
     seen = set()
 
-    for attr_key, value_pattern, class_path in CLASS_MANIFEST_RULES:
+    for attr_key, value_pattern, class_path in list_class.CLASS_MANIFEST_RULES:
         attr_val = lower_manifest.get(attr_key.lower(), "")
         if attr_val and value_pattern.lower() in attr_val.lower():
             if class_path not in seen:
@@ -233,21 +225,48 @@ def find_matching_class_paths(manifest: dict) -> list:
     return matched_paths
 
 
+def find_direct_class_paths(jar_file: zipfile.ZipFile) -> list:
+    """Return archive member names matching list_class.CLASS_DIRECT_PATHS."""
+    if not list_class.CLASS_DIRECT_PATHS:
+        return []
+
+    lower_map = {
+        name.replace("\\", "/").lstrip("./").lower(): name
+        for name in jar_file.namelist()
+    }
+    matched_entries = []
+    seen = set()
+
+    for class_path in list_class.CLASS_DIRECT_PATHS:
+        key = class_path.replace("\\", "/").lstrip("./").lower()
+        actual = lower_map.get(key)
+        if actual and actual not in seen:
+            seen.add(actual)
+            matched_entries.append(actual)
+
+    return matched_entries
+
+
 def get_class_mod_info(jar_file: zipfile.ZipFile, jar_path: str, manifest: dict = None) -> list:
-    """Look up MANIFEST.MF rules, decompile matched .class files in memory, and return mod entries."""
+    """Look up MANIFEST.MF rules (then direct class paths), decompile in memory, and return mod entries."""
     if manifest is None:
         manifest = parse_manifest.read_manifest_from_jar(jar_file)
 
-    class_paths = find_matching_class_paths(manifest)
-    if not class_paths:
+    resolved_entries = []
+    for class_path in find_matching_class_paths(manifest):
+        matched_entry = parse_file.find_entry_case_insensitive(jar_file, class_path)
+        if matched_entry and matched_entry not in resolved_entries:
+            resolved_entries.append(matched_entry)
+
+    # Secondary lookup table when CLASS_MANIFEST_RULES yields no existing .class match
+    if not resolved_entries:
+        resolved_entries = find_direct_class_paths(jar_file)
+
+    if not resolved_entries:
         return []
 
     entries = []
-    for class_path in class_paths:
-        matched_entry = parse_file.find_entry_case_insensitive(jar_file, class_path)
-        if not matched_entry:
-            continue
-
+    for matched_entry in resolved_entries:
         try:
             raw_bytes = jar_file.read(matched_entry)
             cf = classfile.loads(raw_bytes)
