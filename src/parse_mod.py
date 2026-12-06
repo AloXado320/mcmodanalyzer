@@ -170,18 +170,25 @@ class ModParser:
                 if yml_name in names:
                     self.get_yml_mod_info(mod_info_list, jar_file, jar_path, yml_name)
 
-        # Fallback 0: Compiled .class ModMetadata via MANIFEST.MF rules table (opt-in)
+        fml_cache_holder = [None]
+
+        # Fallback 0: Compiled .class ModMetadata via lookup tables (opt-in)
         if not mod_info_list and self.enable_class_parsing:
-            class_entries = parse_class.get_class_mod_info(jar_file, jar_path)
+            if fml_cache_entry:
+                fml_cache_holder[0] = self._read_fml_cache_annotations(jar_file, jar_path)
+            class_entries = parse_class.get_class_mod_info(
+                jar_file, jar_path, fml_entries=fml_cache_holder[0]
+            )
             if class_entries:
-                fml_cache_holder = [None]
                 for entry in class_entries:
                     self._apply_forge_fallbacks(entry, jar_file, fml_cache_holder, jar_path)
                     mod_info_list.append(entry)
 
         # Fallback 1: Forge FML annotation cache (@Mod or IFMLLoadingPlugin$Name)
         if not mod_info_list and fml_cache_entry:
-            self.get_fml_cache_fallback_entries(mod_info_list, jar_file, jar_path)
+            self.get_fml_cache_fallback_entries(
+                mod_info_list, jar_file, jar_path, fml_entries=fml_cache_holder[0]
+            )
 
         # Fallback 2: META-INF/MANIFEST.MF (Implementation/Specification, Tweak*, Automatic-Module-Name, FMLCorePlugin)
         if not mod_info_list:
@@ -346,8 +353,9 @@ class ModParser:
                 manifest_ver = parse_manifest.read_manifest_version(jar_file)
                 entry["version"] = manifest_ver if manifest_ver else ""
 
-    def get_fml_cache_fallback_entries(self, mod_info, jar_file, jar_path):
-        fml_entries = self._read_fml_cache_annotations(jar_file, jar_path)
+    def get_fml_cache_fallback_entries(self, mod_info, jar_file, jar_path, fml_entries=None):
+        if fml_entries is None:
+            fml_entries = self._read_fml_cache_annotations(jar_file, jar_path)
         if not fml_entries:
             return
 

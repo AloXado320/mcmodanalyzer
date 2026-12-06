@@ -1,9 +1,13 @@
 import os
+import re
 import zipfile
 
 from src import list_class, parse_file, parse_manifest
 from src.lib import classfile
 
+
+_SENTINEL_VALUES = {"<ref>", "<field>", "<static>"}
+_MC_COLOR_RE = re.compile(r"\u00a7[0-9a-fk-or]", re.IGNORECASE)
 
 MOD_METADATA_CLASSES = {
     "net/minecraftforge/fml/common/ModMetadata",
@@ -247,18 +251,65 @@ def find_direct_class_paths(jar_file: zipfile.ZipFile) -> list:
     return matched_entries
 
 
-def get_class_mod_info(jar_file: zipfile.ZipFile, jar_path: str, manifest: dict = None) -> list:
-    """Look up MANIFEST.MF rules (then direct class paths), decompile in memory, and return mod entries."""
-    if manifest is None:
-        manifest = parse_manifest.read_manifest_from_jar(jar_file)
+def find_fmlcache_class_paths(fml_entries: list) -> list:
+    """Return deduplicated .class paths matching list_class.CLASS_FMLCACHE_RULES."""
+    if not fml_entries or not list_class.CLASS_FMLCACHE_RULES:
+        return []
 
+    detected_keys = set()
+    for item in fml_entries:
+        for field in ("name", "modid"):
+            val = item.get(field, "")
+            if isinstance(val, str) and val.strip():
+                clean = _MC_COLOR_RE.sub("", val).strip().lower()
+                if clean:
+                    detected_keys.add(clean)
+
+    if not detected_keys:
+        return []
+
+    matched_paths = []
+    seen = set()
+    for fml_name, class_path in list_class.CLASS_FMLCACHE_RULES:
+        if fml_name.strip().lower() in detected_keys:
+            if class_path not in seen:
+                seen.add(class_path)
+                matched_paths.append(class_path)
+
+    return matched_paths
+
+
+def get_class_mod_info(
+    jar_file: zipfile.ZipFile,
+    jar_path: str,
+    manifest: dict = None,
+    fml_entries: list = None,
+) -> list:
+    """
+    Resolve target .class files in priority order:
+    1. CLASS_FMLCACHE_RULES (via fml_cache_annotation.json name/modid)
+    2. CLASS_MANIFEST_RULES (via MANIFEST.MF attributes)
+    3. CLASS_DIRECT_PATHS   (direct archive paths)
+    Then decompile matched .class files in memory and return mod entries.
+    """
     resolved_entries = []
-    for class_path in find_matching_class_paths(manifest):
+
+    # 1. Lookup by FML cache annotation name/modid
+    for class_path in find_fmlcache_class_paths(fml_entries):
         matched_entry = parse_file.find_entry_case_insensitive(jar_file, class_path)
         if matched_entry and matched_entry not in resolved_entries:
             resolved_entries.append(matched_entry)
 
-    # Secondary lookup table when CLASS_MANIFEST_RULES yields no existing .class match
+    # 2. Lookup by MANIFEST.MF rules (only if FML cache rules yielded no match)
+    if not resolved_entries:
+        if manifest is None:
+            manifest = parse_manifest.read_manifest_from_jar(jar_file)
+        for class_path in find_matching_class_paths(manifest):
+            matched_entry = parse_file.find_entry_case_insensitive(jar_file, class_path)
+            if matched_entry and matched_entry not in resolved_entries:
+                resolved_entries.append(matched_entry)
+
+    # 3. Direct .class path lookup fallback
     if not resolved_entries:
         resolved_entries = find_direct_class_paths(jar_file)
 
