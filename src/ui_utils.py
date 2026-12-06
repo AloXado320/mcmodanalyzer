@@ -56,6 +56,8 @@ def get_loader_display_name(
         return LOADER_DISPLAY_NAMES[parsed_source]
     if parsed_source.lower().endswith(".info"):
         return "Forge (Legacy)"
+    if parsed_source.lower().endswith(".class"):
+        return "Forge (Class)"
     return parsed_source
 
 

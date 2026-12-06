@@ -23,14 +23,25 @@ class ScanWorker(QtCore.QThread):
     progress = QtCore.Signal(int, int)
     finished_scan = QtCore.Signal(dict, dict, bool)  # results, mtimes, is_full_scan
 
-    def __init__(self, jar_paths: list, jar_in_jar: bool, is_full_scan: bool, parent=None):
+    def __init__(
+        self,
+        jar_paths: list,
+        jar_in_jar: bool,
+        enable_class_parsing: bool,
+        is_full_scan: bool,
+        parent=None,
+    ):
         super().__init__(parent)
         self.jar_paths = jar_paths
         self.jar_in_jar = jar_in_jar
+        self.enable_class_parsing = enable_class_parsing
         self.is_full_scan = is_full_scan
 
     def run(self):
-        parser = ModParser(jar_in_jar=self.jar_in_jar)
+        parser = ModParser(
+            jar_in_jar=self.jar_in_jar,
+            enable_class_parsing=self.enable_class_parsing,
+        )
         results = {}
         mtimes = {}
         total = len(self.jar_paths)
@@ -115,6 +126,11 @@ class MenuBar(QtWidgets.QMenuBar):
         jarInJarAction.setChecked(cfg.jar_in_jar)
         jarInJarAction.triggered.connect(self.parent.toggle_jar_in_jar)
         configMenu.addAction(jarInJarAction)
+
+        enableClassParsingAction = QAction("Enable class parsing", self, checkable=True)
+        enableClassParsingAction.setChecked(cfg.enable_class_parsing)
+        enableClassParsingAction.triggered.connect(self.parent.toggle_enable_class_parsing)
+        configMenu.addAction(enableClassParsingAction)
 
     def update_recent_folders(self, folders: list):
         self.recentFoldersMenu.clear()
@@ -377,6 +393,12 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         if self.folder_path:
             self.analyze_jars()
 
+    def toggle_enable_class_parsing(self):
+        self.config.enable_class_parsing = not self.config.enable_class_parsing
+        self.config.save_config()
+        if self.folder_path:
+            self.analyze_jars()
+
     # ------------------------------------------------------------------
     # Background scanning (QThread)
     # ------------------------------------------------------------------
@@ -412,6 +434,7 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         self.scan_worker = ScanWorker(
             jar_paths=jar_paths,
             jar_in_jar=self.config.jar_in_jar,
+            enable_class_parsing=self.config.enable_class_parsing,
             is_full_scan=is_full_scan,
             parent=self,
         )

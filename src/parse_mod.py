@@ -3,7 +3,7 @@ import os
 import re
 import zipfile
 
-from src import parse_file, parse_manifest
+from src import parse_class, parse_file, parse_manifest
 
 QUILT_AUTHOR_ROLES = {"author", "owner", "creator", "developer", "lead"}
 
@@ -88,8 +88,14 @@ def _extract_single_annotation_value(annotation: dict) -> str:
 
 
 class ModParser:
-    def __init__(self, jar_in_jar: bool = False, max_jij_depth: int = 3):
+    def __init__(
+        self,
+        jar_in_jar: bool = False,
+        enable_class_parsing: bool = False,
+        max_jij_depth: int = 3,
+    ):
         self.jar_in_jar = jar_in_jar
+        self.enable_class_parsing = enable_class_parsing
         self.max_jij_depth = max_jij_depth
 
     @staticmethod
@@ -163,6 +169,15 @@ class ModParser:
             for yml_name in ("paper-plugin.yml", "plugin.yml"):
                 if yml_name in names:
                     self.get_yml_mod_info(mod_info_list, jar_file, jar_path, yml_name)
+
+        # Fallback 0: Compiled .class ModMetadata via MANIFEST.MF rules table (opt-in)
+        if not mod_info_list and self.enable_class_parsing:
+            class_entries = parse_class.get_class_mod_info(jar_file, jar_path)
+            if class_entries:
+                fml_cache_holder = [None]
+                for entry in class_entries:
+                    self._apply_forge_fallbacks(entry, jar_file, fml_cache_holder, jar_path)
+                    mod_info_list.append(entry)
 
         # Fallback 1: Forge FML annotation cache (@Mod or IFMLLoadingPlugin$Name)
         if not mod_info_list and fml_cache_entry:

@@ -23,6 +23,7 @@ class AppConfig:
         self.enable_colored_text = self._read_bool("config/enable_colored_text", False)
         self.enable_credits_contributors = self._read_bool("config/enable_credits_contributors", False)
         self.jar_in_jar = self._read_bool("config/jar_in_jar", False)
+        self.enable_class_parsing = self._read_bool("config/enable_class_parsing", False)
 
         self.recent_folders = self._load_recent_folders()
 
@@ -41,6 +42,7 @@ class AppConfig:
         self.settings.setValue("config/enable_colored_text", self.enable_colored_text)
         self.settings.setValue("config/enable_credits_contributors", self.enable_credits_contributors)
         self.settings.setValue("config/jar_in_jar", self.jar_in_jar)
+        self.settings.setValue("config/enable_class_parsing", self.enable_class_parsing)
         self.settings.sync()
 
     def _load_recent_folders(self) -> list:

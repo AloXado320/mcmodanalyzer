@@ -13,7 +13,8 @@ A Python GUI tool to analyze MC mod metadata with a familiar interface.
 - Config options such as colored text and credits/collaborators view.
 - Real time list refresh when a mod it's added or removed.
 - Checkbox to disable/enable mod entries.
-- Config to view Jar-in-Jar file list inside a mod (as Embedded JARs).
+- Toggle to view Jar-in-Jar file list inside a mod (as Embedded JARs).
+- Toggle to view metadata from class files from some older Forge mods using a lookup table.
 
 ---
 ## Requirements
@@ -37,7 +38,9 @@ $ cd mcmodanalyzer
 $ python3 main.py
 ```
 
+---
 ## Third-Party Code
 | **Program**    | **Version** | **Author**  | **License** | **Comment**                                                                            |
 |----------------|-------------|-------------|-------------|----------------------------------------------------------------------------------------|
+| classfile.py   | N/A         | joelhockey  | MIT         | To parse metadata stored in class files in some old Forge mods, forked and updated.    |
 | json_repair.py | 0.29.2      | mangiucugna | MIT         | To fix malformed json files in mods, last version with a single file, slightly edited. |
