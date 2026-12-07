@@ -347,14 +347,33 @@ def read_icon_bytes(jar_file: zipfile.ZipFile, icon_file: str):
         return None
 
 
-GENERIC_ICON_FILENAMES = ("icon.png", "logo.png")
+ICON_PARTIAL_TOKENS = ("icon_", "_icon")
+LOGO_PARTIAL_TOKENS = ("logo_", "_logo")
+
+
+def _get_fallback_icon_name_rank(filename: str):
+    """Return priority rank for generic icon/logo PNG filenames, or None if not a match."""
+    if not filename.endswith(".png"):
+        return None
+
+    stem = filename[:-4]
+    if stem == "icon":
+        return 0
+    if stem == "logo":
+        return 1
+    if any(token in stem for token in ICON_PARTIAL_TOKENS):
+        return 2
+    if any(token in stem for token in LOGO_PARTIAL_TOKENS):
+        return 3
+    return None
 
 
 def find_fallback_icon(jar_file: zipfile.ZipFile) -> str:
     """
-    Generically search for icon.png or logo.png inside the archive,
-    preferring root -> assets/<mod>/ -> deeper assets/ -> other folders,
-    and preferring icon.png over logo.png at the same level.
+    Generically search for icon/logo PNG files inside the archive (fallback only):
+    - Skips paths containing a 'textures' directory to avoid in-game texture false positives.
+    - Matches exact icon.png / logo.png and names containing icon_, _icon, logo_, or _logo.
+    - Prefers root -> assets/<mod>/ -> deeper assets/ -> other folders.
     """
     candidates = []
 
@@ -368,21 +387,23 @@ def find_fallback_icon(jar_file: zipfile.ZipFile) -> str:
         if lower_clean.startswith("meta-inf/jars/"):
             continue
 
-        base = os.path.basename(lower_clean)
-        if base not in GENERIC_ICON_FILENAMES:
+        parts = lower_clean.split("/")
+        if "textures" in parts[:-1]:
             continue
 
-        parts = lower_clean.split("/")
+        name_rank = _get_fallback_icon_name_rank(parts[-1])
+        if name_rank is None:
+            continue
+
         if len(parts) == 1:
-            location_rank = 0  # Root (icon.png / logo.png)
+            location_rank = 0  # Root
         elif parts[0] == "assets" and len(parts) == 3:
-            location_rank = 1  # assets/<modid>/icon.png
+            location_rank = 1  # assets/<modid>/<file>.png
         elif parts[0] == "assets":
-            location_rank = 2  # Deeper inside assets/
+            location_rank = 2  # Deeper inside assets/ (without 'textures')
         else:
             location_rank = 3  # Anywhere else
 
-        name_rank = 0 if base == "icon.png" else 1
         candidates.append((location_rank, name_rank, len(parts), lower_clean, raw_name))
 
     if not candidates:
@@ -390,4 +411,3 @@ def find_fallback_icon(jar_file: zipfile.ZipFile) -> str:
 
     candidates.sort()
     return candidates[0][4]
-
