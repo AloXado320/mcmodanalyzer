@@ -1,15 +1,29 @@
 import os
 
-try:
-    from PySide6 import QtWidgets, QtCore, QtGui
-except ImportError:
-    from PySide2 import QtWidgets, QtCore, QtGui
-
 from src.ui_config import AppConfig
+from src.ui_qt import QtCore, QtGui, QtWidgets, qt_enum
 from src import ui_utils
 
 
-HTML_ROLE = QtCore.Qt.UserRole + 10
+USER_ROLE = qt_enum(QtCore.Qt, "ItemDataRole", "UserRole")
+HTML_ROLE = int(USER_ROLE) + 10
+
+ALIGN_LEFT = qt_enum(QtCore.Qt, "AlignmentFlag", "AlignLeft")
+ALIGN_VCENTER = qt_enum(QtCore.Qt, "AlignmentFlag", "AlignVCenter")
+ALIGN_LEFT_VCENTER = ALIGN_LEFT | ALIGN_VCENTER
+
+SE_ITEM_VIEW_TEXT = qt_enum(QtWidgets.QStyle, "SubElement", "SE_ItemViewItemText")
+PM_FOCUS_HMARGIN = qt_enum(QtWidgets.QStyle, "PixelMetric", "PM_FocusFrameHMargin")
+CE_ITEM_VIEW_ITEM = qt_enum(QtWidgets.QStyle, "ControlElement", "CE_ItemViewItem")
+STATE_SELECTED = qt_enum(QtWidgets.QStyle, "StateFlag", "State_Selected")
+
+ROLE_HIGHLIGHTED_TEXT = qt_enum(QtGui.QPalette, "ColorRole", "HighlightedText")
+ROLE_TEXT = qt_enum(QtGui.QPalette, "ColorRole", "Text")
+
+RESIZE_INTERACTIVE = qt_enum(QtWidgets.QHeaderView, "ResizeMode", "Interactive")
+RESIZE_FIXED = qt_enum(QtWidgets.QHeaderView, "ResizeMode", "Fixed")
+SELECT_ROWS = qt_enum(QtWidgets.QAbstractItemView, "SelectionBehavior", "SelectRows")
+NO_EDIT_TRIGGERS = qt_enum(QtWidgets.QAbstractItemView, "EditTrigger", "NoEditTriggers")
 
 
 class RichTextDelegate(QtWidgets.QStyledItemDelegate):
@@ -25,26 +39,22 @@ class RichTextDelegate(QtWidgets.QStyledItemDelegate):
         self.initStyleOption(opt, index)
         style = opt.widget.style() if opt.widget else QtWidgets.QApplication.style()
 
-        text_rect = style.subElementRect(QtWidgets.QStyle.SE_ItemViewItemText, opt, opt.widget)
+        text_rect = style.subElementRect(SE_ITEM_VIEW_TEXT, opt, opt.widget)
         if not text_rect.isValid() or text_rect.width() <= 0:
             text_rect = QtCore.QRect(opt.rect)
 
-        text_margin = style.pixelMetric(QtWidgets.QStyle.PM_FocusFrameHMargin, opt, opt.widget) + 1
+        text_margin = style.pixelMetric(PM_FOCUS_HMARGIN, opt, opt.widget) + 1
         text_rect = text_rect.adjusted(text_margin, 0, -text_margin, 0)
 
         opt.text = ""
-        style.drawControl(QtWidgets.QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+        style.drawControl(CE_ITEM_VIEW_ITEM, opt, painter, opt.widget)
 
         doc = QtGui.QTextDocument()
         doc.setDocumentMargin(0)
         doc.setDefaultFont(opt.font)
         doc.setTextWidth(max(1, text_rect.width()))
 
-        color_role = (
-            QtGui.QPalette.HighlightedText
-            if (opt.state & QtWidgets.QStyle.State_Selected)
-            else QtGui.QPalette.Text
-        )
+        color_role = ROLE_HIGHLIGHTED_TEXT if (opt.state & STATE_SELECTED) else ROLE_TEXT
         default_color = opt.palette.color(color_role).name()
         doc.setDefaultStyleSheet(f"body {{ color: {default_color}; margin: 0; padding: 0; }}")
         doc.setHtml(f"<body>{html_text}</body>")
@@ -72,12 +82,12 @@ class ModTableWidget(QtWidgets.QTableWidget):
 
         self.setColumnCount(6)
         self.setHorizontalHeaderLabels(["", "Image", "Name", "Version", "Loaders", "File"])
-        self.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
+        self.horizontalHeader().setSectionResizeMode(RESIZE_INTERACTIVE)
         self.horizontalHeader().setStretchLastSection(True)
         self.verticalHeader().setVisible(False)
-        self.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Fixed)
+        self.setSelectionBehavior(SELECT_ROWS)
+        self.setEditTriggers(NO_EDIT_TRIGGERS)
+        self.horizontalHeader().setSectionResizeMode(0, RESIZE_FIXED)
         self.setColumnWidth(0, 22)
         self.setColumnWidth(1, 128)
 
@@ -97,7 +107,7 @@ class ModTableWidget(QtWidgets.QTableWidget):
     def _make_text_item(self, raw_text: str) -> QtWidgets.QTableWidgetItem:
         clean_text = ui_utils.strip_mc_colors(raw_text)
         item = QtWidgets.QTableWidgetItem(clean_text)
-        item.setTextAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+        item.setTextAlignment(ALIGN_LEFT_VCENTER)
         if self.config.enable_colored_text and ui_utils.has_mc_colors(raw_text):
             item.setData(HTML_ROLE, ui_utils.mc_colors_to_html(raw_text))
         return item
@@ -151,7 +161,7 @@ class ModTableWidget(QtWidgets.QTableWidget):
         if img:
             image_label = QtWidgets.QLabel()
             image_label.setPixmap(img)
-            image_label.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+            image_label.setAlignment(ALIGN_LEFT_VCENTER)
             self.setCellWidget(row, 1, image_label)
 
         # Column 2 & 3: Name & Version
@@ -176,13 +186,13 @@ class ModTableWidget(QtWidgets.QTableWidget):
         if nested_count:
             loaders_text += f" (+{nested_count} JiJ)"
         parsed_item = QtWidgets.QTableWidgetItem(loaders_text)
-        parsed_item.setTextAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+        parsed_item.setTextAlignment(ALIGN_LEFT_VCENTER)
         self.setItem(row, 4, parsed_item)
 
         # Column 5: File name (stores exact jar_path in UserRole)
         file_item = QtWidgets.QTableWidgetItem(mod_info["file"])
-        file_item.setData(QtCore.Qt.UserRole, jar_path)
-        file_item.setTextAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+        file_item.setData(USER_ROLE, jar_path)
+        file_item.setTextAlignment(ALIGN_LEFT_VCENTER)
         self.setItem(row, 5, file_item)
         self.file_labels[jar_path] = file_item
 
@@ -212,7 +222,9 @@ class ModTableWidget(QtWidgets.QTableWidget):
                             ui_utils.strip_mc_colors(entry.get("author", "")),
                             raw_src,
                             ui_utils.get_loader_display_name(
-                                raw_src, friendly=True, custom_friendly=entry.get("loader_name", "")
+                                raw_src,
+                                friendly=True,
+                                custom_friendly=entry.get("loader_name", ""),
                             ),
                         ]
                     )
@@ -228,7 +240,7 @@ class ModTableWidget(QtWidgets.QTableWidget):
 
     def get_jar_path_from_row(self, row: int):
         file_item = self.item(row, 5)
-        return file_item.data(QtCore.Qt.UserRole) if file_item else None
+        return file_item.data(USER_ROLE) if file_item else None
 
     def update_mod_path(self, old_path: str, new_path: str):
         """Update checkbox property and filename cell after a .disabled rename."""
@@ -241,7 +253,7 @@ class ModTableWidget(QtWidgets.QTableWidget):
         file_item = self.file_labels.pop(old_path, None)
         if file_item:
             file_item.setText(os.path.basename(new_path))
-            file_item.setData(QtCore.Qt.UserRole, new_path)
+            file_item.setData(USER_ROLE, new_path)
             self.file_labels[new_path] = file_item
 
     def set_checkbox_checked(self, jar_path: str, checked: bool):

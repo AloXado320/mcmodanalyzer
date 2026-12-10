@@ -1,12 +1,10 @@
 import os
 
-try:
-    from PySide6 import QtCore
-except ImportError:
-    from PySide2 import QtCore
+from src.ui_qt import QtCore, qt_enum
 
 
 MAX_RECENT_FOLDERS = 10
+INI_FORMAT = qt_enum(QtCore.QSettings, "Format", "IniFormat")
 
 
 class AppConfig:
@@ -14,7 +12,7 @@ class AppConfig:
 
     def __init__(self, base_dir: str, filename: str = "settings.ini"):
         self.settings_path = os.path.join(base_dir, filename)
-        self.settings = QtCore.QSettings(self.settings_path, QtCore.QSettings.IniFormat)
+        self.settings = QtCore.QSettings(self.settings_path, INI_FORMAT)
 
         # All Config options default to False on first launch
         self.enable_filename_names = self._read_bool("config/enable_filename_names", False)

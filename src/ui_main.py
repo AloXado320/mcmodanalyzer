@@ -4,17 +4,14 @@ from src import parse_file
 from src.parse_mod import ModParser
 from src.ui_config import AppConfig, MAX_RECENT_FOLDERS
 from src.ui_panel import ModDetailPanel
+from src.ui_qt import QAction, QtCore, QtGui, QtWidgets, qt_enum
 from src.ui_table import ModTableWidget
 
-# Try importing PySide6 first, fall back to PySide2
-try:
-    from PySide6 import QtWidgets, QtCore, QtGui
-    QAction = QtGui.QAction
-    print("Using PySide6")
-except ImportError:
-    from PySide2 import QtWidgets, QtCore, QtGui
-    QAction = QtWidgets.QAction
-    print("Using PySide2")
+
+ALIGN_LEFT = qt_enum(QtCore.Qt, "AlignmentFlag", "AlignLeft")
+KEEP_ASPECT_RATIO = qt_enum(QtCore.Qt, "AspectRatioMode", "KeepAspectRatio")
+FAST_TRANSFORM = qt_enum(QtCore.Qt, "TransformationMode", "FastTransformation")
+SMOOTH_TRANSFORM = qt_enum(QtCore.Qt, "TransformationMode", "SmoothTransformation")
 
 
 class ScanWorker(QtCore.QThread):
@@ -195,7 +192,7 @@ class ModAnalyzer(QtWidgets.QMainWindow):
 
         # Top file count & status label
         self.file_count_label = QtWidgets.QLabel()
-        self.file_count_label.setAlignment(QtCore.Qt.AlignLeft)
+        self.file_count_label.setAlignment(ALIGN_LEFT)
         font = self.file_count_label.font()
         font.setPointSize(11)
         font.setBold(True)
@@ -554,16 +551,12 @@ class ModAnalyzer(QtWidgets.QMainWindow):
             new_width = min(new_width, height * 4)
 
         if blur is True:
-            mode = QtCore.Qt.SmoothTransformation
+            mode = SMOOTH_TRANSFORM
         elif blur is False:
-            mode = QtCore.Qt.FastTransformation
+            mode = FAST_TRANSFORM
         else:
-            mode = (
-                QtCore.Qt.FastTransformation
-                if original_pixmap.height() < height
-                else QtCore.Qt.SmoothTransformation
-            )
-        return original_pixmap.scaled(new_width, height, QtCore.Qt.KeepAspectRatio, mode)
+            mode = FAST_TRANSFORM if original_pixmap.height() < height else SMOOTH_TRANSFORM
+        return original_pixmap.scaled(new_width, height, KEEP_ASPECT_RATIO, mode)
 
     # ------------------------------------------------------------------
     # Enable / Disable mod via file extension

@@ -18,12 +18,12 @@ A Python GUI tool to analyze MC mod metadata with a familiar interface.
 
 ---
 ## Requirements
-Tested on Python 3.10 using PySide2, though PySide6 can be used on later versions. It's recommended to use a virtual environment.
+Tested on Python 3.10/3.11 using PySide2 and PySide6 respectively through Qt.py. It's recommended to use a virtual environment.
 
 ```sh
 $ python3 -m venv mcmodanalyze
 $ source mcmodanalyze/bin/activate
-$ pip install pyside2
+$ pip install Qt.py
 $ pip install tomli
 $ pip install yaml
 ```

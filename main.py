@@ -1,11 +1,7 @@
 import os
 import sys
 
-try:
-    from PySide6 import QtWidgets
-except ImportError:
-    from PySide2 import QtWidgets
-
+from src.ui_qt import QtWidgets, __binding__, __binding_version__, exec_app
 from src.ui_config import AppConfig
 from src.ui_main import ModAnalyzer
 
@@ -14,12 +10,12 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def main():
+    print(f"Using {__binding__} {__binding_version__} via Qt.py")
     app = QtWidgets.QApplication(sys.argv)
     config = AppConfig(BASE_DIR)
     window = ModAnalyzer(config)
     window.show()
-    exec_fn = getattr(app, "exec", None) or app.exec_
-    sys.exit(exec_fn())
+    sys.exit(exec_app(app))
 
 
 if __name__ == "__main__":

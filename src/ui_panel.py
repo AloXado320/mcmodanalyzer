@@ -1,10 +1,17 @@
-try:
-    from PySide6 import QtWidgets, QtCore
-except ImportError:
-    from PySide2 import QtWidgets, QtCore
-
 from src.ui_config import AppConfig
+from src.ui_qt import QtCore, QtWidgets, qt_enum
 from src import ui_utils
+
+
+FRAME_STYLED_PANEL = qt_enum(QtWidgets.QFrame, "Shape", "StyledPanel")
+TAB_SOUTH = qt_enum(QtWidgets.QTabWidget, "TabPosition", "South")
+
+ALIGN_LEFT = qt_enum(QtCore.Qt, "AlignmentFlag", "AlignLeft")
+ALIGN_TOP = qt_enum(QtCore.Qt, "AlignmentFlag", "AlignTop")
+ALIGN_LEFT_TOP = ALIGN_LEFT | ALIGN_TOP
+
+POLICY_EXPANDING = qt_enum(QtWidgets.QSizePolicy, "Policy", "Expanding")
+POLICY_FIXED = qt_enum(QtWidgets.QSizePolicy, "Policy", "Fixed")
 
 
 class ModDetailPanel(QtWidgets.QFrame):
@@ -16,12 +23,12 @@ class ModDetailPanel(QtWidgets.QFrame):
         self.get_image = get_image_fn
         self.detail_tabs = []
 
-        self.setFrameShape(QtWidgets.QFrame.StyledPanel)
+        self.setFrameShape(FRAME_STYLED_PANEL)
         self.panel_layout = QtWidgets.QVBoxLayout(self)
         self.panel_layout.setContentsMargins(6, 6, 6, 6)
 
         self.tab_widget = QtWidgets.QTabWidget()
-        self.tab_widget.setTabPosition(QtWidgets.QTabWidget.South)
+        self.tab_widget.setTabPosition(TAB_SOUTH)
         self.tab_widget.currentChanged.connect(self._on_tab_changed)
         self.panel_layout.addWidget(self.tab_widget)
 
@@ -50,26 +57,24 @@ class ModDetailPanel(QtWidgets.QFrame):
 
         submod_label = QtWidgets.QLabel()
         submod_combo = QtWidgets.QComboBox()
-        submod_combo.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        submod_combo.setSizePolicy(POLICY_EXPANDING, POLICY_FIXED)
         submod_layout.addWidget(submod_label)
         submod_layout.addWidget(submod_combo)
         submod_bar.hide()
         outer_layout.addWidget(submod_bar)
 
         content_layout = QtWidgets.QHBoxLayout()
-        content_layout.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop)
+        content_layout.setAlignment(ALIGN_LEFT_TOP)
         content_layout.setSpacing(10)
 
         icon_label = QtWidgets.QLabel()
-        icon_label.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop)
+        icon_label.setAlignment(ALIGN_LEFT_TOP)
         content_layout.addWidget(icon_label)
 
         details_browser = QtWidgets.QTextBrowser()
         details_browser.setOpenExternalLinks(True)
         details_browser.setReadOnly(True)
-        details_browser.setSizePolicy(
-            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding
-        )
+        details_browser.setSizePolicy(POLICY_EXPANDING, POLICY_EXPANDING)
         content_layout.addWidget(details_browser)
 
         outer_layout.addLayout(content_layout)
