@@ -85,7 +85,7 @@ class ModParser:
         if "quilt.mod.json" in names:
             self.get_json_mod_info(mod_info_list, jar_file, jar_path, "quilt.mod.json", nested_paths)
 
-        # NeoForge & Forge (TOML)
+        # NeoForge, Forge & Horizon (TOML)
         if parse_file.HAS_TOML:
             if "META-INF/neoforge.mods.toml" in names:
                 mod_info_list.extend(
@@ -99,6 +99,9 @@ class ModParser:
                         jar_file, jar_path, "META-INF/mods.toml", fml_cache_holder
                     )
                 )
+            horizon_entry = parse_file.find_entry_case_insensitive(jar_file, "horizon-mod.toml")
+            if horizon_entry:
+                self.get_horizon_mod_info(mod_info_list, jar_file, jar_path, horizon_entry)
 
         # Forge / NeoForge Jar-in-Jar metadata
         if self.jar_in_jar and "META-INF/jarjar/metadata.json" in names:
@@ -323,6 +326,40 @@ class ModParser:
                 "description": str(data.get("description", "") or ""),
                 "url": url,
                 "issues": parse_file.infer_issues_url(url),
+            }
+        )
+
+    def get_horizon_mod_info(self, mod_info, jar_file, jar_path, file_data):
+        data = parse_file.load_toml_from_jar(jar_file, file_data, jar_path)
+        if not isinstance(data, dict):
+            return
+
+        raw_url = str(data.get("homepage") or data.get("url") or "")
+        fixed_url = parse_file.ensure_https(raw_url) if raw_url else ""
+        raw_issues = str(data.get("issues") or data.get("issueTracker") or "")
+        issues_url = (
+            parse_file.ensure_https(raw_issues)
+            if raw_issues
+            else parse_file.infer_issues_url(fixed_url)
+        )
+
+        mod_info.append(
+            {
+                "parsed": "horizon-mod.toml",
+                "file": os.path.basename(jar_path),
+                "modid": str(data.get("id", "") or ""),
+                "name": str(data.get("name") or data.get("id") or os.path.basename(jar_path)),
+                "version": str(data.get("version", "") or ""),
+                "icon": parse_file.normalize_icon_field(data.get("icon") or data.get("logo") or ""),
+                "url": fixed_url,
+                "issues": issues_url,
+                "author": parse_file.normalize_authors_field(
+                    data.get("authors", data.get("author", []))
+                ),
+                "contributors": parse_file.normalize_authors_field(data.get("contributors", [])),
+                "credits": str(data.get("credits", "") or ""),
+                "description": str(data.get("description", "") or ""),
+                "license": parse_file.normalize_license_field(data.get("license", "")),
             }
         )
 

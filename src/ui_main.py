@@ -569,6 +569,8 @@ class ModAnalyzer(QtWidgets.QMainWindow):
             ".zip.disabled": ".zip",
             ".litemod": ".litemod.disabled",
             ".litemod.disabled": ".litemod",
+            ".hmod": ".hmod.disabled",
+            ".hmod.disabled": ".hmod",
         }
 
         new_jar_path = jar_path

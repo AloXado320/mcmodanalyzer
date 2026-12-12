@@ -29,9 +29,11 @@ SUPPORTED_EXTENSIONS = (
     ".jar",
     ".zip",
     ".litemod",
+    ".hmod",
     ".jar.disabled",
     ".zip.disabled",
     ".litemod.disabled",
+    ".hmod.disabled",
 )
 
 _MC_COLOR_RE = re.compile(r"\u00a7[0-9a-fk-or]", re.IGNORECASE)
@@ -75,7 +77,9 @@ def ensure_https(url: str) -> str:
 
 def infer_issues_url(url: str) -> str:
     if url and url.startswith("https://github.com/"):
-        return f"{url.rstrip('/')}/issues"
+        parts = [p for p in url[len("https://github.com/"):].split("/") if p]
+        if len(parts) >= 2:
+            return f"https://github.com/{parts[0]}/{parts[1]}/issues"
     return ""
 
 

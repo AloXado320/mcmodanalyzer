@@ -38,6 +38,7 @@ LOADER_DISPLAY_NAMES = {
     "plugin.yml": "Spigot",
     "paper-plugin.yml": "Paper",
     "Class (RML)": "ModLoader (RML)",
+    "horizon-mod.toml": "Horizon",
     "Filename": "Filename",
     "Invalid Archive": "Invalid Archive",
 }
