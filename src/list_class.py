@@ -10,6 +10,11 @@ CLASS_FMLCACHE_RULES = [
 CLASS_MANIFEST_RULES = [
     ("AccessTransformer", "micdoodlecore_at", "micdoodle8/mods/miccore/MicdoodleModContainer.class"),
     ("FMLAT", "minechem_at", "minechem/Minechem.class"),
+    ("FMLAT", "moreplanets_at", "com/stevekung/moreplanets/core/MorePlanetsMod.class"),
+    ("FMLAT", "moreplanets_at", "stevekung/mods/moreplanets/core/MorePlanetsCore.class"),
+    ("FMLAT", "moreplanets_at", "stevekung/mods/moreplanets/core/MorePlanetsMod.class"),
+    ("FMLAT", "stevekunglib_at", "stevekung/mods/stevekunglib/core/SteveKunGLib.class"),
+    ("FMLAT", "stevekung_lib_at", "com/stevekung/lib/core/SteveKunGLib.class"),
     ("FMLCorePlugin", "AssetMoverCore", "com/cleanroommc/assetmover/AssetMoverModContainer.class"),
     ("FMLCorePlugin", "BiomeTweakerCore", "me/superckl/biometweakercore/ModBiomeTweakerCore.class"),
     ("FMLCorePlugin", "FlarePlugin", "com/cleanroommc/flare/core/FlareMod.class"),
@@ -25,5 +30,6 @@ CLASS_MANIFEST_RULES = [
 CLASS_DIRECT_PATHS = [
     "com/brandon3055/csg/CSG.class",
     "cyano/lootable/LootableBodies.class",
+    "stevekung/mods/moreplanets/core/MorePlanetsCore.class",
     "thelm/wrapup/WrapUp.class",
 ]
