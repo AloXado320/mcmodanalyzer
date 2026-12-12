@@ -3,7 +3,7 @@ import os
 import re
 import zipfile
 
-from src import parse_class, parse_file, parse_forge, parse_manifest
+from src import parse_class, parse_file, parse_forge, parse_manifest, parse_plugin
 
 QUILT_AUTHOR_ROLES = {"author", "owner", "creator", "developer", "lead"}
 
@@ -125,11 +125,8 @@ class ModParser:
         if "litemod.json" in names:
             self.get_json_mod_info(mod_info_list, jar_file, jar_path, "litemod.json", nested_paths)
 
-        # Spigot / Paper plugins (YAML)
-        if parse_file.HAS_YAML:
-            for yml_name in ("paper-plugin.yml", "plugin.yml"):
-                if yml_name in names:
-                    self.get_yml_mod_info(mod_info_list, jar_file, jar_path, yml_name)
+        # Server plugins: Sponge (JSON) and Spigot / Paper (YAML)
+        mod_info_list.extend(parse_plugin.get_plugin_mod_info(jar_file, jar_path, names))
 
         # Fallback 0: Compiled .class ModMetadata via lookup tables (opt-in)
         if not mod_info_list and self.enable_class_parsing:
@@ -307,27 +304,6 @@ class ModParser:
                         nested_paths.append(item)
 
         mod_info.append(entry_info)
-
-    def get_yml_mod_info(self, mod_info, jar_file, jar_path, file_data):
-        data = parse_file.load_yaml_from_jar(jar_file, file_data, jar_path)
-        if not isinstance(data, dict):
-            return
-
-        author_str = parse_file.normalize_authors_field(data.get("authors") or data.get("author") or "")
-        url = parse_file.ensure_https(str(data.get("website", "") or ""))
-        mod_info.append(
-            {
-                "name": str(data.get("name", os.path.basename(jar_path))),
-                "version": str(data.get("version", "")),
-                "icon": "",
-                "parsed": file_data,
-                "file": os.path.basename(jar_path),
-                "author": author_str,
-                "description": str(data.get("description", "") or ""),
-                "url": url,
-                "issues": parse_file.infer_issues_url(url),
-            }
-        )
 
     def get_horizon_mod_info(self, mod_info, jar_file, jar_path, file_data):
         data = parse_file.load_toml_from_jar(jar_file, file_data, jar_path)

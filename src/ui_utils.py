@@ -37,8 +37,9 @@ LOADER_DISPLAY_NAMES = {
     "riftmod.json": "Rift",
     "plugin.yml": "Spigot",
     "paper-plugin.yml": "Paper",
-    "Class (RML)": "ModLoader (RML)",
+    "sponge_plugins.json": "Sponge",
     "horizon-mod.toml": "Horizon",
+    "Class (RML)": "ModLoader (RML)",
     "Filename": "Filename",
     "Invalid Archive": "Invalid Archive",
 }
