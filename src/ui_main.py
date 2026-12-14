@@ -129,6 +129,11 @@ class MenuBar(QtWidgets.QMenuBar):
         enableClassParsingAction.triggered.connect(self.parent.toggle_enable_class_parsing)
         configMenu.addAction(enableClassParsingAction)
 
+        scanSubfoldersAction = QAction("Scan subfolders", self, checkable=True)
+        scanSubfoldersAction.setChecked(cfg.scan_subfolders)
+        scanSubfoldersAction.triggered.connect(self.parent.toggle_scan_subfolders)
+        configMenu.addAction(scanSubfoldersAction)
+
     def update_recent_folders(self, folders: list):
         self.recentFoldersMenu.clear()
         if not folders:
@@ -287,13 +292,25 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         self.menu_bar.update_recent_folders(self.config.recent_folders)
         self.analyze_jars()
 
+    def _collect_watched_dirs(self, root_folder: str) -> list:
+        if not root_folder or not os.path.isdir(root_folder):
+            return []
+        if not self.config.scan_subfolders:
+            return [root_folder]
+
+        dirs = []
+        for current_root, _subdirs, _files in os.walk(root_folder):
+            dirs.append(current_root)
+        return dirs
+ 
     def set_watched_folder(self, folder: str):
         watched = self.fs_watcher.directories()
         if watched:
             self.fs_watcher.removePaths(watched)
         self.folder_path = folder
-        if folder and os.path.isdir(folder):
-            self.fs_watcher.addPath(folder)
+        dirs_to_watch = self._collect_watched_dirs(folder)
+        if dirs_to_watch:
+            self.fs_watcher.addPaths(dirs_to_watch)
 
     def open_folder(self):
         if self.folder_path:
@@ -306,16 +323,28 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         disk_files = {}
         if not self.folder_path or not os.path.isdir(self.folder_path):
             return disk_files
+
         try:
-            for filename in os.listdir(self.folder_path):
-                if not parse_file.is_supported_file(filename):
-                    continue
-                full_path = os.path.join(self.folder_path, filename)
-                if os.path.isfile(full_path):
-                    try:
-                        disk_files[full_path] = os.path.getmtime(full_path)
-                    except OSError:
-                        pass
+            if self.config.scan_subfolders:
+                for current_root, _subdirs, files in os.walk(self.folder_path):
+                    for filename in files:
+                        if not parse_file.is_supported_file(filename):
+                            continue
+                        full_path = os.path.join(current_root, filename)
+                        try:
+                            disk_files[full_path] = os.path.getmtime(full_path)
+                        except OSError:
+                            pass
+            else:
+                for filename in os.listdir(self.folder_path):
+                    if not parse_file.is_supported_file(filename):
+                        continue
+                    full_path = os.path.join(self.folder_path, filename)
+                    if os.path.isfile(full_path):
+                        try:
+                            disk_files[full_path] = os.path.getmtime(full_path)
+                        except OSError:
+                            pass
         except OSError:
             pass
         return disk_files
@@ -326,6 +355,10 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         if self.scan_worker and self.scan_worker.isRunning():
             self._pending_sync = True
             return
+
+        # Keep watched subdirectories updated if folders were created or removed
+        if self.config.scan_subfolders:
+            self.set_watched_folder(self.folder_path)
 
         disk_files = self._list_disk_files()
         current_paths = set(self.jarfiles.keys())
@@ -394,6 +427,13 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         self.config.enable_class_parsing = not self.config.enable_class_parsing
         self.config.save_config()
         if self.folder_path:
+            self.analyze_jars()
+
+    def toggle_scan_subfolders(self):
+        self.config.scan_subfolders = not self.config.scan_subfolders
+        self.config.save_config()
+        if self.folder_path:
+            self.set_watched_folder(self.folder_path)
             self.analyze_jars()
 
     # ------------------------------------------------------------------
@@ -471,7 +511,9 @@ class ModAnalyzer(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------
     def rebuild_table(self):
         previous_selected = self.last_selected_mod
-        selected_row = self.table_widget.populate(self.jarfiles, previous_selected)
+        selected_row = self.table_widget.populate(
+            self.jarfiles, previous_selected, base_folder=self.folder_path
+        )
         self.apply_search_filter()
 
         if selected_row >= 0 and not self.table_widget.isRowHidden(selected_row):

@@ -79,6 +79,7 @@ class ModTableWidget(QtWidgets.QTableWidget):
         self.get_image = get_image_fn
         self.check_buttons = {}
         self.file_labels = {}
+        self.base_folder = ""
 
         self.setColumnCount(6)
         self.setHorizontalHeaderLabels(["", "Image", "Name", "Version", "Loaders", "File"])
@@ -112,8 +113,19 @@ class ModTableWidget(QtWidgets.QTableWidget):
             item.setData(HTML_ROLE, ui_utils.mc_colors_to_html(raw_text))
         return item
 
-    def populate(self, jarfiles: dict, previous_selected: str = None) -> int:
+    def _format_file_label(self, jar_path: str, fallback_name: str = "") -> str:
+        if self.base_folder:
+            try:
+                rel = os.path.relpath(jar_path, self.base_folder)
+                if not rel.startswith(".."):
+                    return rel.replace("\\", "/")
+            except ValueError:
+                pass
+        return fallback_name or os.path.basename(jar_path)
+
+    def populate(self, jarfiles: dict, previous_selected: str = None, base_folder: str = "") -> int:
         """Rebuild all rows sorted by mod name and return the row index of previous_selected."""
+        self.base_folder = base_folder
         self.setUpdatesEnabled(False)
         self.blockSignals(True)
         self.clear_table()
@@ -189,8 +201,8 @@ class ModTableWidget(QtWidgets.QTableWidget):
         parsed_item.setTextAlignment(ALIGN_LEFT_VCENTER)
         self.setItem(row, 4, parsed_item)
 
-        # Column 5: File name (stores exact jar_path in UserRole)
-        file_item = QtWidgets.QTableWidgetItem(mod_info["file"])
+        # Column 5: File name (or relative path when scanning subfolders)
+        file_item = QtWidgets.QTableWidgetItem(self._format_file_label(jar_path, mod_info["file"]))
         file_item.setData(USER_ROLE, jar_path)
         file_item.setTextAlignment(ALIGN_LEFT_VCENTER)
         self.setItem(row, 5, file_item)
@@ -252,7 +264,7 @@ class ModTableWidget(QtWidgets.QTableWidget):
 
         file_item = self.file_labels.pop(old_path, None)
         if file_item:
-            file_item.setText(os.path.basename(new_path))
+            file_item.setText(self._format_file_label(new_path))
             file_item.setData(USER_ROLE, new_path)
             self.file_labels[new_path] = file_item
 

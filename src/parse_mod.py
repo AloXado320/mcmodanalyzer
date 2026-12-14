@@ -125,6 +125,10 @@ class ModParser:
         if "litemod.json" in names:
             self.get_json_mod_info(mod_info_list, jar_file, jar_path, "litemod.json", nested_paths)
 
+        # Rift
+        if "riftmod.json" in names:
+            self.get_json_mod_info(mod_info_list, jar_file, jar_path, "riftmod.json", nested_paths)
+
         # Server plugins: Sponge (JSON) and Spigot / Paper (YAML)
         mod_info_list.extend(parse_plugin.get_plugin_mod_info(jar_file, jar_path, names))
 
