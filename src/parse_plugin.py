@@ -36,8 +36,6 @@ def _split_sponge_contributors(contributors_value):
                 all_names.append(name)
                 contributors.append(name)
 
-    # If no contributor had an explicit author role, display all names as authors
-    # so the header ("Name by ...") stays populated and searchable.
     if not authors and all_names:
         return ", ".join(all_names), ""
 
@@ -142,22 +140,63 @@ def get_sponge_mod_info(
     return entries
 
 
+def get_velocity_mod_info(
+    jar_file: zipfile.ZipFile,
+    jar_path: str,
+    file_data: str = "velocity-plugin.json",
+) -> list:
+    """Parse Velocity proxy plugin metadata from velocity-plugin.json."""
+    data = parse_file.load_json_from_jar(jar_file, file_data, jar_path)
+    if not isinstance(data, dict):
+        return []
+
+    modid = str(data.get("id", "") or "")
+    name = str(data.get("name") or modid or os.path.basename(jar_path))
+
+    version = str(data.get("version", "") or "")
+    if not parse_file.is_valid_metadata_value(version):
+        version = parse_manifest.read_manifest_version(jar_file)
+
+    raw_url = str(data.get("url") or data.get("website") or "")
+    fixed_url = parse_file.ensure_https(parse_file.fix_curseforge_url(raw_url)) if raw_url else ""
+
+    return [
+        {
+            "parsed": "velocity-plugin.json",
+            "file": os.path.basename(jar_path),
+            "modid": modid,
+            "name": name,
+            "version": version,
+            "icon": parse_file.normalize_icon_field(data.get("icon", "")),
+            "url": fixed_url,
+            "issues": parse_file.infer_issues_url(fixed_url),
+            "author": parse_file.normalize_authors_field(
+                data.get("authors", data.get("author", []))
+            ),
+            "contributors": parse_file.normalize_authors_field(data.get("contributors", [])),
+            "description": str(data.get("description", "") or ""),
+            "license": parse_file.normalize_license_field(data.get("license", "")),
+        }
+    ]
+
+
 def get_yml_mod_info(jar_file: zipfile.ZipFile, jar_path: str, file_data: str) -> list:
-    """Parse Spigot / Paper plugin metadata from plugin.yml or paper-plugin.yml."""
+    """Parse Spigot / Paper / BungeeCord plugin metadata from YAML descriptors."""
     data = parse_file.load_yaml_from_jar(jar_file, file_data, jar_path)
     if not isinstance(data, dict):
         return []
 
     author_str = parse_file.normalize_authors_field(data.get("authors") or data.get("author") or "")
     contributors_str = parse_file.normalize_authors_field(data.get("contributors", []))
-    url = parse_file.ensure_https(str(data.get("website", "") or ""))
+    raw_url = str(data.get("website") or data.get("url") or "")
+    url = parse_file.ensure_https(raw_url) if raw_url else ""
 
     return [
         {
             "name": str(data.get("name", os.path.basename(jar_path))),
             "version": str(data.get("version", "")),
             "icon": "",
-            "parsed": file_data,
+            "parsed": os.path.basename(file_data),
             "file": os.path.basename(jar_path),
             "author": author_str,
             "contributors": contributors_str,
@@ -169,7 +208,7 @@ def get_yml_mod_info(jar_file: zipfile.ZipFile, jar_path: str, file_data: str) -
 
 
 def get_plugin_mod_info(jar_file: zipfile.ZipFile, jar_path: str, names: set = None) -> list:
-    """Parse all supported server plugin metadata formats present in the archive."""
+    """Parse all supported server/proxy plugin metadata formats present in the archive."""
     if names is None:
         names = set(jar_file.namelist())
 
@@ -180,9 +219,14 @@ def get_plugin_mod_info(jar_file: zipfile.ZipFile, jar_path: str, names: set = N
     if sponge_entry:
         entries.extend(get_sponge_mod_info(jar_file, jar_path, sponge_entry))
 
-    # Spigot / Paper (YAML)
+    # Velocity (JSON)
+    velocity_entry = parse_file.find_entry_case_insensitive(jar_file, "velocity-plugin.json")
+    if velocity_entry:
+        entries.extend(get_velocity_mod_info(jar_file, jar_path, velocity_entry))
+
+    # Spigot / Paper / BungeeCord (YAML)
     if parse_file.HAS_YAML:
-        for yml_name in ("paper-plugin.yml", "plugin.yml"):
+        for yml_name in ("paper-plugin.yml", "plugin.yml", "bungee.yml"):
             if yml_name in names:
                 entries.extend(get_yml_mod_info(jar_file, jar_path, yml_name))
 

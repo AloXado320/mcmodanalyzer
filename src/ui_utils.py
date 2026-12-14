@@ -39,6 +39,8 @@ LOADER_DISPLAY_NAMES = {
     "paper-plugin.yml": "Paper",
     "sponge_plugins.json": "Sponge",
     "horizon-mod.toml": "Horizon",
+    "velocity-plugin.json": "Velocity",
+    "bungee.yml": "BungeeCord",
     "Class (RML)": "ModLoader (RML)",
     "Filename": "Filename",
     "Invalid Archive": "Invalid Archive",
