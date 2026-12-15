@@ -27,3 +27,8 @@ def exec_app(app) -> int:
     """Run the QApplication event loop across Qt5 (exec_) and Qt6 (exec)."""
     exec_fn = getattr(app, "exec", None) or app.exec_
     return exec_fn()
+
+def exec_obj(obj, *args):
+    """Run exec()/exec_() on QDialog or QMenu across Qt5 and Qt6."""
+    exec_fn = getattr(obj, "exec", None) or obj.exec_
+    return exec_fn(*args)

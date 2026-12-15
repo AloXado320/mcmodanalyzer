@@ -28,6 +28,8 @@ NO_EDIT_TRIGGERS = qt_enum(QtWidgets.QAbstractItemView, "EditTrigger", "NoEditTr
 ASCENDING_ORDER = qt_enum(QtCore.Qt, "SortOrder", "AscendingOrder")
 DESCENDING_ORDER = qt_enum(QtCore.Qt, "SortOrder", "DescendingOrder")
 
+CUSTOM_CONTEXT_MENU = qt_enum(QtCore.Qt, "ContextMenuPolicy", "CustomContextMenu")
+
 class RichTextDelegate(QtWidgets.QStyledItemDelegate):
     """Renders Minecraft-colored HTML directly inside QTableWidgetItem with native alignment."""
 
@@ -75,6 +77,7 @@ class ModTableWidget(QtWidgets.QTableWidget):
     mod_selected = QtCore.Signal(str)          # jar_path (or "" when cleared)
     mod_toggle_requested = QtCore.Signal(str)  # jar_path
     sort_changed = QtCore.Signal()
+    context_menu_requested = QtCore.Signal(str, QtCore.QPoint)  # jar_path, global_pos
 
     def __init__(self, config: AppConfig, get_image_fn, parent=None):
         super().__init__(parent)
@@ -110,6 +113,20 @@ class ModTableWidget(QtWidgets.QTableWidget):
 
         self.itemClicked.connect(self._handle_row_click)
         self.currentCellChanged.connect(self._handle_keyboard_selection)
+
+        self.setContextMenuPolicy(CUSTOM_CONTEXT_MENU)
+        self.customContextMenuRequested.connect(self._on_context_menu)
+
+    def _on_context_menu(self, pos: QtCore.QPoint):
+        item = self.itemAt(pos)
+        if not item:
+            return
+        row = item.row()
+        jar_path = self.get_jar_path_from_row(row)
+        if not jar_path:
+            return
+        self.selectRow(row)
+        self.context_menu_requested.emit(jar_path, self.viewport().mapToGlobal(pos))
 
     def clear_table(self):
         self.setRowCount(0)

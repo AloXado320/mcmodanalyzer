@@ -1,10 +1,13 @@
 import os
+import subprocess
+import sys
 
-from src import parse_file
+from src import parse_file, ui_utils
 from src.parse_mod import ModParser
 from src.ui_config import AppConfig, MAX_RECENT_FOLDERS
+from src.ui_metadata import RawMetadataDialog
 from src.ui_panel import ModDetailPanel
-from src.ui_qt import QAction, QtCore, QtGui, QtWidgets, qt_enum
+from src.ui_qt import QAction, QtCore, QtGui, QtWidgets, exec_obj, qt_enum
 from src.ui_table import ModTableWidget
 
 
@@ -211,6 +214,7 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         self.table_widget.mod_selected.connect(self.on_mod_selected)
         self.table_widget.mod_toggle_requested.connect(self.toggle_file_extension)
         self.table_widget.sort_changed.connect(self.rebuild_table)
+        self.table_widget.context_menu_requested.connect(self.show_table_context_menu)
         self.main_layout.addWidget(self.table_widget, stretch=1)
 
         # Persistent bottom detail panel (src/ui_panel.py)
@@ -701,3 +705,69 @@ class ModAnalyzer(QtWidgets.QMainWindow):
             self.open_target_folder(folder)
         else:
             event.ignore()
+
+# ------------------------------------------------------------------
+    # Context menu & Raw Metadata Viewer
+    # ------------------------------------------------------------------
+    def show_table_context_menu(self, jar_path: str, global_pos: QtCore.QPoint):
+        entries = self.jarfiles.get(jar_path)
+        if not entries:
+            return
+
+        primary = entries[0]
+        menu = QtWidgets.QMenu(self)
+
+        view_meta_action = QAction("View Raw Metadata...", menu)
+        view_meta_action.triggered.connect(lambda: self.open_raw_metadata(jar_path))
+        menu.addAction(view_meta_action)
+
+        toggle_label = "Enable Mod" if jar_path.endswith(".disabled") else "Disable Mod"
+        toggle_action = QAction(toggle_label, menu)
+        toggle_action.triggered.connect(lambda: self.toggle_file_extension(jar_path))
+        menu.addAction(toggle_action)
+
+        menu.addSeparator()
+
+        reveal_action = QAction("Show in Explorer", menu)
+        reveal_action.triggered.connect(lambda: self.reveal_in_explorer(jar_path))
+        menu.addAction(reveal_action)
+
+        copy_menu = menu.addMenu("Copy")
+        clipboard = QtWidgets.QApplication.clipboard()
+
+        clean_name = ui_utils.strip_mc_colors(primary.get("name", ""))
+        clean_version = ui_utils.strip_mc_colors(primary.get("version", ""))
+        modid = primary.get("modid", "")
+        filename = os.path.basename(jar_path)
+
+        copy_items = [
+            ("Name", clean_name),
+            ("Version", clean_version),
+            ("Mod ID", modid),
+            ("File Name", filename),
+            ("Full Path", jar_path),
+        ]
+        for label, value in copy_items:
+            if not value:
+                continue
+            action = QAction(label, copy_menu)
+            action.triggered.connect(lambda _checked=False, text=value: clipboard.setText(text))
+            copy_menu.addAction(action)
+
+        exec_obj(menu, global_pos)
+
+    def open_raw_metadata(self, jar_path: str):
+        entries = self.jarfiles.get(jar_path, [])
+        dialog = RawMetadataDialog(jar_path, entries, parent=self)
+        exec_obj(dialog)
+
+    def reveal_in_explorer(self, jar_path: str):
+        norm_path = os.path.normpath(jar_path)
+        if sys.platform.startswith("win"):
+            subprocess.Popen(["explorer", "/select,", norm_path])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", norm_path])
+        else:
+            QtGui.QDesktopServices.openUrl(
+                QtCore.QUrl.fromLocalFile(os.path.dirname(norm_path))
+            )
