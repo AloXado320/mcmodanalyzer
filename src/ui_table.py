@@ -25,6 +25,8 @@ RESIZE_FIXED = qt_enum(QtWidgets.QHeaderView, "ResizeMode", "Fixed")
 SELECT_ROWS = qt_enum(QtWidgets.QAbstractItemView, "SelectionBehavior", "SelectRows")
 NO_EDIT_TRIGGERS = qt_enum(QtWidgets.QAbstractItemView, "EditTrigger", "NoEditTriggers")
 
+ASCENDING_ORDER = qt_enum(QtCore.Qt, "SortOrder", "AscendingOrder")
+DESCENDING_ORDER = qt_enum(QtCore.Qt, "SortOrder", "DescendingOrder")
 
 class RichTextDelegate(QtWidgets.QStyledItemDelegate):
     """Renders Minecraft-colored HTML directly inside QTableWidgetItem with native alignment."""
@@ -72,6 +74,7 @@ class ModTableWidget(QtWidgets.QTableWidget):
 
     mod_selected = QtCore.Signal(str)          # jar_path (or "" when cleared)
     mod_toggle_requested = QtCore.Signal(str)  # jar_path
+    sort_changed = QtCore.Signal()
 
     def __init__(self, config: AppConfig, get_image_fn, parent=None):
         super().__init__(parent)
@@ -80,15 +83,23 @@ class ModTableWidget(QtWidgets.QTableWidget):
         self.check_buttons = {}
         self.file_labels = {}
         self.base_folder = ""
+        self.sort_column = 2  # Default: Name
+        self.sort_order = ASCENDING_ORDER
 
         self.setColumnCount(6)
         self.setHorizontalHeaderLabels(["", "Image", "Name", "Version", "Loaders", "File"])
-        self.horizontalHeader().setSectionResizeMode(RESIZE_INTERACTIVE)
-        self.horizontalHeader().setStretchLastSection(True)
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(RESIZE_INTERACTIVE)
+        header.setStretchLastSection(True)
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
+        header.setSortIndicator(self.sort_column, self.sort_order)
+        header.sectionClicked.connect(self._on_header_clicked)
+
         self.verticalHeader().setVisible(False)
         self.setSelectionBehavior(SELECT_ROWS)
         self.setEditTriggers(NO_EDIT_TRIGGERS)
-        self.horizontalHeader().setSectionResizeMode(0, RESIZE_FIXED)
+        header.setSectionResizeMode(0, RESIZE_FIXED)
         self.setColumnWidth(0, 22)
         self.setColumnWidth(1, 128)
 
@@ -123,8 +134,64 @@ class ModTableWidget(QtWidgets.QTableWidget):
                 pass
         return fallback_name or os.path.basename(jar_path)
 
+    def _on_header_clicked(self, logical_index: int):
+        # Ignore clicks on the Image column (index 1)
+        if logical_index == 1:
+            self.horizontalHeader().setSortIndicator(self.sort_column, self.sort_order)
+            return
+
+        if self.sort_column == logical_index:
+            self.sort_order = (
+                DESCENDING_ORDER if self.sort_order == ASCENDING_ORDER else ASCENDING_ORDER
+            )
+        else:
+            self.sort_column = logical_index
+            self.sort_order = ASCENDING_ORDER
+
+        self.horizontalHeader().setSortIndicator(self.sort_column, self.sort_order)
+        self.sort_changed.emit()
+
+    def _format_loaders_text(self, all_entries: list) -> str:
+        friendly = not self.config.enable_filename_names
+        grouped = ui_utils.group_entries_by_source(all_entries)
+        loader_labels = []
+        for src, group_entries in grouped:
+            custom_loader = group_entries[0].get("loader_name", "")
+            label = ui_utils.get_loader_display_name(
+                src, friendly=friendly, custom_friendly=custom_loader
+            )
+            if len(group_entries) > 1:
+                label = f"{label} ({len(group_entries)})"
+            loader_labels.append(label)
+
+        nested_count = len(all_entries[0].get("nested_mods", []))
+        loaders_text = ", ".join(loader_labels)
+        if nested_count:
+            loaders_text += f" (+{nested_count} JiJ)"
+        return loaders_text
+
+    def _sort_key(self, item, jarfiles: dict):
+        jar_path, primary_info = item
+        name_key = ui_utils.get_sort_name(
+            primary_info.get("name", ""), self.config.disable_definite_name_order
+        )
+
+        if self.sort_column == 0:
+            # Enabled first in ascending order, then alphabetical by name
+            return (1 if jar_path.endswith(".disabled") else 0, name_key)
+        if self.sort_column == 3:
+            ver_key = ui_utils.strip_mc_colors(primary_info.get("version", "")).strip().lower()
+            return (ver_key, name_key)
+        if self.sort_column == 4:
+            loaders_key = self._format_loaders_text(jarfiles[jar_path]).lower()
+            return (loaders_key, name_key)
+        if self.sort_column == 5:
+            file_key = self._format_file_label(jar_path, primary_info.get("file", "")).lower()
+            return (file_key, name_key)
+        return (name_key,)
+
     def populate(self, jarfiles: dict, previous_selected: str = None, base_folder: str = "") -> int:
-        """Rebuild all rows sorted by mod name and return the row index of previous_selected."""
+        """Rebuild all rows sorted by the active column and return the row index of previous_selected."""
         self.base_folder = base_folder
         self.setUpdatesEnabled(False)
         self.blockSignals(True)
@@ -132,9 +199,8 @@ class ModTableWidget(QtWidgets.QTableWidget):
 
         mod_entries = [(jar_path, entries[0]) for jar_path, entries in jarfiles.items() if entries]
         mod_entries.sort(
-            key=lambda item: ui_utils.get_sort_name(
-                item[1].get("name", ""), self.config.disable_definite_name_order
-            )
+            key=lambda item: self._sort_key(item, jarfiles),
+            reverse=(self.sort_order == DESCENDING_ORDER),
         )
 
         selected_row = -1
@@ -180,23 +246,8 @@ class ModTableWidget(QtWidgets.QTableWidget):
         self.setItem(row, 2, self._make_text_item(mod_info.get("name", "")))
         self.setItem(row, 3, self._make_text_item(mod_info.get("version", "")))
 
-        # Column 4: Deduplicated loaders (friendly by default unless Enable filename names is checked)
-        friendly = not self.config.enable_filename_names
-        grouped = ui_utils.group_entries_by_source(all_entries)
-        loader_labels = []
-        for src, group_entries in grouped:
-            custom_loader = group_entries[0].get("loader_name", "")
-            label = ui_utils.get_loader_display_name(
-                src, friendly=friendly, custom_friendly=custom_loader
-            )
-            if len(group_entries) > 1:
-                label = f"{label} ({len(group_entries)})"
-            loader_labels.append(label)
-
-        nested_count = len(all_entries[0].get("nested_mods", []))
-        loaders_text = ", ".join(loader_labels)
-        if nested_count:
-            loaders_text += f" (+{nested_count} JiJ)"
+        # Column 4: Deduplicated loaders
+        loaders_text = self._format_loaders_text(all_entries)
         parsed_item = QtWidgets.QTableWidgetItem(loaders_text)
         parsed_item.setTextAlignment(ALIGN_LEFT_VCENTER)
         self.setItem(row, 4, parsed_item)

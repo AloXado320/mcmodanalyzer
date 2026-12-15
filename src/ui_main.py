@@ -187,6 +187,7 @@ class ModAnalyzer(QtWidgets.QMainWindow):
     def initUI(self):
         self.setWindowTitle("MC Mod Analyzer")
         self.setGeometry(100, 100, 880, 660)
+        self.setAcceptDrops(True)
 
         self.main_layout = QtWidgets.QVBoxLayout()
         self.main_layout.setContentsMargins(8, 8, 8, 8)
@@ -209,6 +210,7 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         self.table_widget = ModTableWidget(self.config, self.get_cached_image, self)
         self.table_widget.mod_selected.connect(self.on_mod_selected)
         self.table_widget.mod_toggle_requested.connect(self.toggle_file_extension)
+        self.table_widget.sort_changed.connect(self.rebuild_table)
         self.main_layout.addWidget(self.table_widget, stretch=1)
 
         # Persistent bottom detail panel (src/ui_panel.py)
@@ -664,3 +666,38 @@ class ModAnalyzer(QtWidgets.QMainWindow):
     def closeEvent(self, event):
         self.stop_active_worker()
         super().closeEvent(event)
+
+    def _extract_drop_folder(self, mime_data) -> str:
+        """Return a dropped folder path, or the parent folder of a dropped supported mod file."""
+        if not mime_data or not mime_data.hasUrls():
+            return ""
+
+        fallback_file_dir = ""
+        for url in mime_data.urls():
+            if not url.isLocalFile():
+                continue
+            local_path = url.toLocalFile()
+            if os.path.isdir(local_path):
+                return local_path
+            if (
+                not fallback_file_dir
+                and os.path.isfile(local_path)
+                and parse_file.is_supported_file(os.path.basename(local_path))
+            ):
+                fallback_file_dir = os.path.dirname(local_path)
+
+        return fallback_file_dir
+
+    def dragEnterEvent(self, event):
+        if self._extract_drop_folder(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        folder = self._extract_drop_folder(event.mimeData())
+        if folder:
+            event.acceptProposedAction()
+            self.open_target_folder(folder)
+        else:
+            event.ignore()
