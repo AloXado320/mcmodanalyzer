@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from src.ui_config import AppConfig
 from src.ui_qt import QtCore, QtWidgets, qt_enum
 from src import ui_utils

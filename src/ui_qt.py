@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 """Centralized Qt.py loader and Qt5/Qt6 enum/API compatibility helpers."""
 
 try:

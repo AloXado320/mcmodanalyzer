@@ -26,8 +26,12 @@ import argparse
 import os
 import sys
 import json
-from typing import Any, Dict, List, Optional, Union, TextIO, Tuple, Literal
+from typing import Any, Dict, List, Optional, Union, TextIO, Tuple
 
+try:
+    from typing import Literal
+except:
+    from typing_extensions import Literal
 
 class StringFileWrapper:
     # This is a trick to simplify the code, transform the filedescriptor handling into a string handling
