@@ -104,7 +104,10 @@ class ModTableWidget(QtWidgets.QTableWidget):
         self.setEditTriggers(NO_EDIT_TRIGGERS)
         header.setSectionResizeMode(0, RESIZE_FIXED)
         self.setColumnWidth(0, 22)
-        self.setColumnWidth(1, 128)
+        self.setColumnWidth(1, 104)
+        self.setColumnWidth(2, 210)
+        self.setColumnWidth(3, 105)
+        self.setColumnWidth(4, 115)
 
         # Render Minecraft colors directly in Name and Version cells with native alignment
         self.rich_delegate = RichTextDelegate(self)

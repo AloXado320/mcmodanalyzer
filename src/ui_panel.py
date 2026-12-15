@@ -351,6 +351,11 @@ class ModDetailPanel(QtWidgets.QFrame):
 
         doc_height = int(details_browser.document().size().height())
         extra_height = 34 if submod_bar.isVisible() else 0
-        min_height = (125 if icon_label.isVisible() else 90) + extra_height
-        target_height = max(min_height, min(doc_height + 65 + extra_height, 340))
+        min_height = (115 if icon_label.isVisible() else 85) + extra_height
+
+        # Cap panel height proportionally so the table stays usable on 800x600 screens
+        win_height = self.window().height() if self.window() else 600
+        max_height = min(300, max(min_height, int(win_height * 0.36)))
+
+        target_height = max(min_height, min(doc_height + 55 + extra_height, max_height))
         self.setFixedHeight(target_height)

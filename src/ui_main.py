@@ -189,7 +189,8 @@ class ModAnalyzer(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------
     def initUI(self):
         self.setWindowTitle("MC Mod Analyzer")
-        self.setGeometry(100, 100, 880, 660)
+        self.resize(780, 560)
+        self.setMinimumSize(640, 480)
         self.setAcceptDrops(True)
 
         self.main_layout = QtWidgets.QVBoxLayout()
@@ -319,8 +320,18 @@ class ModAnalyzer(QtWidgets.QMainWindow):
             self.fs_watcher.addPaths(dirs_to_watch)
 
     def open_folder(self):
-        if self.folder_path:
-            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(self.folder_path))
+        if not self.folder_path or not os.path.isdir(self.folder_path):
+            return
+        norm_path = os.path.normpath(os.path.abspath(self.folder_path))
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(norm_path)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", norm_path])
+            else:
+                subprocess.Popen(["xdg-open", norm_path])
+        except OSError:
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(norm_path))
 
     def on_directory_changed(self, _path: str):
         self.watch_debounce.start()
@@ -762,12 +773,19 @@ class ModAnalyzer(QtWidgets.QMainWindow):
         exec_obj(dialog)
 
     def reveal_in_explorer(self, jar_path: str):
-        norm_path = os.path.normpath(jar_path)
-        if sys.platform.startswith("win"):
-            subprocess.Popen(["explorer", "/select,", norm_path])
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-R", norm_path])
-        else:
+        abs_path = os.path.normpath(os.path.abspath(jar_path))
+        if not os.path.exists(abs_path):
+            return
+
+        try:
+            if sys.platform.startswith("win"):
+                # Windows explorer.exe requires /select,"<path>" without space after comma
+                subprocess.Popen(f'explorer /select,"{abs_path}"')
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", abs_path])
+            else:
+                subprocess.Popen(["xdg-open", os.path.dirname(abs_path)])
+        except OSError:
             QtGui.QDesktopServices.openUrl(
-                QtCore.QUrl.fromLocalFile(os.path.dirname(norm_path))
+                QtCore.QUrl.fromLocalFile(os.path.dirname(abs_path))
             )
